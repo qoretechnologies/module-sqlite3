@@ -596,6 +596,11 @@ static void qore_sqlite3_module_init(QoreModuleInitContext& ctx, ExceptionSink& 
     // register database functions with DBI subsystem
     DBID_SQLITE3 = DBI.registerDriver("sqlite3", methods,
         DBI_CAP_LOB_SUPPORT
+#ifdef QORE_HAVE_DBI_DESTINATION_OPTIONS
+        // the driver declares the options that choose the connection target: it has no options, so no option setter
+        // counts as code that chose the connection in the sandbox checks of the Qore library (qore#8346)
+        | DBI_CAP_DESTINATION_OPTIONS
+#endif
         | DBI_CAP_TRANSACTION_MANAGEMENT
         | DBI_CAP_BIND_BY_VALUE
         | DBI_CAP_HAS_EXECRAW
