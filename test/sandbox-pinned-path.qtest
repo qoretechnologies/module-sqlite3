@@ -111,6 +111,10 @@ int sub open_close(string db, int count) {
         sm.setNetworkDefaultPolicy(False);
         sm.setFilesystemDefaultPolicy(False);
         sm.addFilesystemAllowedPath(allowed, mode);
+%ifdef HAVE_SANDBOX_RAW_DATASOURCE_POLICY
+        # the sandboxed code chooses the database file (qore#8320, qore#8455)
+        sm.setRawDatasourcePolicy(True);
+%endif
         Program p(PO_NEW_STYLE);
         p.setSandboxManager(sm);
         p.parse(Code, "sqlite-pinned");

@@ -42,12 +42,16 @@ class ConnectionSetupTest inherits QUnit::Test {
         ds.close();
     }
 
+    #! returns a Program governed by the sandbox whose run() opens the datasource that it is given
+    /** The test creates the datasource and lends it to the worker: the sandbox's default raw datasource policy
+        refuses a datasource that the code it governs created itself (qore#8320, qore#8455), but not one that trusted
+        code lent it
+    */
     private Program worker(SandboxManager sm) {
         Program p(PO_NO_CHILD_PO_RESTRICTIONS);
         p.loadModule("sqlite3");
         p.parse("%modern
-sub run() {
-    Datasource ds(\"sqlite3\", \"\", \"\", \":memory:\");
+sub run(Datasource ds) {
     ds.open();
     ds.close();
 }", "sqlite-connection-worker");
@@ -63,7 +67,8 @@ sub run() {
         sm.setFilesystemDefaultPolicy(True);
         Program p = worker(sm);
         sm.requestInterrupt();
-        assertThrows("PROGRAM-INTERRUPTED", \p.callFunction(), "run");
+        assertThrows("PROGRAM-INTERRUPTED", \p.callFunction(),
+            ("run", new Datasource("sqlite3", "", "", ":memory:")));
     }
 
     nativeInterrupt() {
@@ -73,6 +78,7 @@ sub run() {
         sm.setNetworkDefaultPolicy(True);
         sm.setFilesystemDefaultPolicy(True);
         Program p = worker(sm);
-        assertThrows("PROGRAM-INTERRUPTED", \p.callFunction(), "run");
+        assertThrows("PROGRAM-INTERRUPTED", \p.callFunction(),
+            ("run", new Datasource("sqlite3", "", "", ":memory:")));
     }
 }

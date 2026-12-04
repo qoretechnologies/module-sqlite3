@@ -36,6 +36,10 @@ class SqliteSandboxSqlFilesTest inherits QUnit::Test {
         db = inside.path + "/main.db";
         SandboxManager sm();
         sm.setFilesystemSandboxRoot(inside.path);
+%ifdef HAVE_SANDBOX_RAW_DATASOURCE_POLICY
+        # the sandboxed code chooses the database file (qore#8320, qore#8455)
+        sm.setRawDatasourcePolicy(True);
+%endif
         p = new Program(PO_NO_CHILD_PO_RESTRICTIONS);
         p.loadModule("sqlite3");
         p.parse("%modern
