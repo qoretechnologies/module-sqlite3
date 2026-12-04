@@ -639,6 +639,10 @@ class Sqlite3BasicTest inherits QUnit::Test {
 
         SandboxManager sm();
         sm.setFilesystemSandboxRoot("/var");
+%ifdef HAVE_SANDBOX_RAW_DATASOURCE_POLICY
+        # the sandboxed code chooses the database file (qore#8320, qore#8455)
+        sm.setRawDatasourcePolicy(True);
+%endif
         p.setSandboxManager(sm);
 
         # Test that database open is blocked when file is outside sandbox
@@ -690,6 +694,10 @@ class Sqlite3BasicTest inherits QUnit::Test {
         # Test that database access works when file is in allowed path
         SandboxManager sm3();
         sm3.setFilesystemSandboxRoot("/tmp");
+%ifdef HAVE_SANDBOX_RAW_DATASOURCE_POLICY
+        # the sandboxed code chooses the database file (qore#8320, qore#8455)
+        sm3.setRawDatasourcePolicy(True);
+%endif
         Program p3(PO_NEW_STYLE | PO_STRICT_ARGS | PO_REQUIRE_TYPES);
         p3.loadModule("sqlite3");
 
