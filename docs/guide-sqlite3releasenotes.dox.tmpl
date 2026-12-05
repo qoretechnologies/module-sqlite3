@@ -6,6 +6,9 @@
 
     @section sqlite_1_2_0 sqlite3 Driver Version 1.2.0
 
+    - the driver declares that none of its options chooses the connection target, so code in a sandbox that only
+      sets an option of a datasource that other code configured does not choose the connection (see @ref sqlite3sandbox)
+      (<a href="https://github.com/qoretechnologies/qore/issues/8346">issue 8346</a>)
     - code in a sandbox can open only the files that its filesystem policy allows, also through SQL: the database
       (a URI name is refused), \c ATTACH, \c VACUUM \c INTO and the temporary and data directory pragmas are
       checked (see @ref sqlite3sandbox)

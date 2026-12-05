@@ -73,6 +73,10 @@ Datasource ds("sqlite3:@/tmp/my-file.sqlite(utf8)");
     \c ATTACH file is checked when the statement is compiled and opened when it runs, which for a prepared statement
     (SQLStatement) can be much later.
 
+    The driver has no options, so an option cannot choose the database file.  In a %Qore version with DBI
+    destination options (\c QORE_HAVE_DBI_DESTINATION_OPTIONS), it declares so (\c DBI_CAP_DESTINATION_OPTIONS),
+    and no option setter counts as code that chose the connection.
+
     @section sqlite3documentation Documentation
 
     - @subpage sqlite3statements

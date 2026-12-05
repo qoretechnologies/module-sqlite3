@@ -1,0 +1,47 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+# SPDX-License-Identifier: MIT
+
+%modern
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%requires QUnit
+%requires sqlite3
+%exec-class Sqlite3DestinationOptionsTest
+
+#! The sqlite3 driver declares that none of its options chooses the connection target (qore#8346)
+/** The driver has no options: it declares DBI_CAP_DESTINATION_OPTIONS, so no option setter counts as code that
+    chose the connection, and the database file is chosen only by the datasource's database name.
+
+    Needs a Qore with DBI destination options (QORE_HAVE_DBI_DESTINATION_OPTIONS, qore#8343); the test skips
+    otherwise.
+*/
+class Sqlite3DestinationOptionsTest inherits QUnit::Test {
+    constructor() : QUnit::Test("Sqlite3DestinationOptionsTest", "1.0", \ARGV) {
+        addTestCase("the driver declares its options", \testDeclared());
+        set_return_value(main());
+    }
+
+    setUp() {
+        if (!haveDestinationOptions()) {
+            testSkip("this Qore has no DBI destination options (qore#8343)");
+        }
+    }
+
+    #! returns True if this Qore has DBI destination options (qore#8343)
+    static bool haveDestinationOptions() {
+        Program p(PO_NEW_STYLE);
+        try {
+            p.parse("int sub f() { return DBI_CAP_DESTINATION_OPTIONS; }", "check");
+            return True;
+        } catch (hash<ExceptionInfo> ex) {
+            return False;
+        }
+    }
+
+    testDeclared() {
+        assertTrue(inlist("DestinationOptions", dbi_get_driver_capability_list("sqlite3")), "the capability");
+        # no option can be set, so none can name a file or other target
+        assertEq({}, dbi_get_driver_options("sqlite3"), "no options");
+    }
+}
