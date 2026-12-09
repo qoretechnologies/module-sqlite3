@@ -13,7 +13,7 @@ Prepare a pinned source bundle with qore-packaging, then build it in the target
 distribution with networking disabled::
 
     python3 tools/packaging.py prepare --repo ../module-sqlite3 --ref COMMIT \
-      --name qore-sqlite3-module --version 1.2.0 \
+      --name qore-sqlite3-module --version 1.2.1 \
       --spec qore-sqlite3-module.spec --output work/sqlite3-source
     python3 tools/build-local.py --source work/sqlite3-source \
       --image TARGET_SDK_IMAGE --output results/sqlite3-build --jobs 2

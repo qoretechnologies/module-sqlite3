@@ -1,7 +1,7 @@
 
 cmake_minimum_required(VERSION 3.5...3.28)
 
-project(qore-sqlite3-module VERSION 1.2.0)
+project(qore-sqlite3-module VERSION 1.2.1)
 
 option(INSTALL_DOCS "Install documentation" OFF)
 

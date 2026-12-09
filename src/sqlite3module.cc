@@ -77,6 +77,14 @@ static int qore_sqlite3_authorizer_intern(int code, const char* arg1, const char
     } else if (code != SQLITE_ATTACH) {
         return SQLITE_OK;
     }
+#ifdef QORE_SQLITE3_PINNED_VFS
+    // the names under the prefix of pinned databases are the module's own, whatever the policy (module-sqlite3#23)
+    if (qore_sqlite3_is_reserved_name(code == SQLITE_PRAGMA ? arg2 : arg1)) {
+        return qore_sqlite3_auth_deny(code == SQLITE_PRAGMA
+            ? "an SQLite temporary or data directory cannot be a reserved internal name of the sqlite3 module"
+            : "an SQLite ATTACH or VACUUM INTO file name cannot be a reserved internal name of the sqlite3 module");
+    }
+#endif
     QoreSandboxManagerHelper smh(QoreSandboxManagerHelper::Policy);
     if (!smh) {
         return SQLITE_OK;
@@ -190,6 +198,14 @@ static sqlite3* qore_sqlite3_init(Datasource* ds, ExceptionSink* xsink, std::str
 
     // Check filesystem sandbox access (skip for an in-memory database)
     const char* dbname = ds->getDBName();
+#ifdef QORE_SQLITE3_PINNED_VFS
+    // the names under the prefix of pinned databases are the module's own, whatever the policy (module-sqlite3#23)
+    if (qore_sqlite3_is_reserved_name(dbname)) {
+        xsink->raiseException("FILESYSTEM-ACCESS-DENIED", "the SQLite database '%s' cannot be opened: it is a "
+            "reserved internal name of the sqlite3 module", qore_sqlite3_msg_path(dbname).c_str());
+        return nullptr;
+    }
+#endif
 #ifdef QORE_HAS_DBI_CHECK_CONNECT_PATH
     // the file is checked against the policy of the code that chose it (captured on the Datasource), not of the code
     // that opens the connection (qore#5747); a URI cannot be checked

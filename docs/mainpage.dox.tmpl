@@ -68,9 +68,12 @@ Datasource ds("sqlite3:@/tmp/my-file.sqlite(utf8)");
     names a directory (that ends with \c "/", \c "." or \c "..") is refused with \c DATASOURCE-PATH-ERROR.  The
     name of the database that SQLite reports (\c PRAGMA \c database_list) is then a name under
     \c /.qore-sqlite3-pinned/, which the driver maps to the directory held; that directory does not exist, and a name
-    under it that is not the file of an open connection names no file.  Such a connection has no shared memory, so
-    WAL mode (\c PRAGMA \c journal_mode \c = \c wal) is not available: the journal mode is unchanged, and a
-    database in WAL mode cannot be read.
+    under it that is not the file of an open connection names no file.  These names are reserved for the driver's
+    internal use: a database file of a connection, a file to \c ATTACH or \c VACUUM \c INTO, or a temporary or data
+    directory whose path is under \c /.qore-sqlite3-pinned/, has a component with that name, or reaches it through a
+    symbolic link, is refused with \c FILESYSTEM-ACCESS-DENIED, for all code.  A connection that a sandbox restricts
+    has no shared memory, so WAL mode (\c PRAGMA \c journal_mode \c = \c wal) is not available: the journal mode is
+    unchanged, and a database in WAL mode cannot be read.
 
     The driver maps these names by replacing the system calls of the SQLite \c unix VFS that take a file name, once,
     when it is loaded; every other name is given to the system call that was there before.  Where it cannot (a

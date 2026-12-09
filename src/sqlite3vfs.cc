@@ -94,6 +94,9 @@ std::string qore_sqlite3_msg_path(const char* path) {
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#if defined(__linux__) || defined(__APPLE__)
+#include <sys/random.h>
+#endif
 
 #ifndef SQLITE_OPEN_SUPER_JOURNAL
 // SQLite before 3.33
@@ -102,7 +105,7 @@ std::string qore_sqlite3_msg_path(const char* path) {
 
 /*  The database file of a connection that a sandbox restricts is pinned (qore#7605): the library holds the directory
     that holds it (qore_dbi_pin_connect_path()), and the database is opened with a name of the module's own,
-    "<QORE_SQLITE3_PINNED_PREFIX>/<id>/<file name>", where <id> identifies the pinned database.  The directory
+    "<QORE_SQLITE3_PINNED_PREFIX>/<token>/<file name>", where <token> identifies the pinned database.  The directory
     QORE_SQLITE3_PINNED_PREFIX does not exist: the system calls of the unix VFS that take a name (open, access, stat,
     lstat, unlink, mkdir, rmdir, readlink) are replaced once, with xSetSystemCall(), by functions that map a name
     under it to the directory held: the file name, or a name that SQLite derives from it (the name and a suffix
@@ -114,6 +117,12 @@ std::string qore_sqlite3_msg_path(const char* path) {
     that was there before, so that the module works beside other code that replaced system calls of the unix VFS
     before it.  If the system calls cannot be replaced, or another component replaced one after the module, a
     connection that a sandbox restricts is refused: it is never opened by its path.
+
+    The names under the prefix are the module's own: a name that code gives (the database of a connection, a file to
+    ATTACH or VACUUM INTO, a temporary or data directory) with a component that is the name of the prefix is refused
+    before any sandbox check (qore_sqlite3_is_reserved_name()), and the token of a pinned database is 128 random bits
+    that only its connection has, so that a name that reaches the system calls in another way (through a link, for
+    example) cannot name the database of another connection either.
 
     The main database file of a pinned connection has no shared memory (WAL mode is not available): the WAL-index of
     the unix VFS belongs to the file (its inode), is shared by the connections of the process that have it open, and
@@ -143,10 +152,13 @@ struct PinnedDatabase {
 };
 typedef std::shared_ptr<PinnedDatabase> pinned_ptr;
 
-//! the pinned databases, by their id
-std::map<uint64_t, pinned_ptr> pinned_databases;
-//! the id of the next pinned database
-uint64_t pinned_next_id = 1;
+//! the number of random bytes of the token of a pinned database
+constexpr size_t pinned_token_bytes = 16;
+//! the length of the token of a pinned database in a name: two lower-case hexadecimal digits for each byte
+constexpr size_t pinned_token_len = pinned_token_bytes * 2;
+
+//! the pinned databases, by their token
+std::map<std::string, pinned_ptr> pinned_databases;
 std::mutex pinned_lock;
 
 //! the unix VFS, whose system calls are replaced
@@ -167,8 +179,8 @@ std::map<const sqlite3_io_methods*, sqlite3_io_methods> no_shm_methods;
 //! a name under the prefix, resolved
 struct Resolved {
     pinned_ptr db;
-    //! the id of the pinned database
-    uint64_t id = 0;
+    //! the token of the pinned database
+    std::string token;
     //! the name relative to the directory held, or empty for the directory itself
     std::string rel;
     //! true for a name that SQLite derives from the database name (a suffix starting with '-')
@@ -185,6 +197,21 @@ enum ResolveResult {
     Unknown,
 };
 
+//! sets \a token to a new random token; returns 0 for OK, -1 if no random bytes could be read (errno is set)
+int make_token(std::string& token) {
+    unsigned char buf[pinned_token_bytes];
+    if (getentropy(buf, sizeof buf)) {
+        return -1;
+    }
+    static const char hex[] = "0123456789abcdef";
+    token.resize(pinned_token_len);
+    for (size_t i = 0; i < pinned_token_bytes; ++i) {
+        token[i * 2] = hex[buf[i] >> 4];
+        token[i * 2 + 1] = hex[buf[i] & 0xf];
+    }
+    return 0;
+}
+
 //! returns true if \a name is under the prefix
 bool is_under_prefix(const char* name) {
     return name && !strncmp(name, pinned_prefix, pinned_prefix_len)
@@ -198,31 +225,28 @@ ResolveResult resolve(const char* name, Resolved& r) {
     }
     errno = ENOENT;
     const char* p = name + pinned_prefix_len;
-    if (*p != '/' || p[1] < '0' || p[1] > '9') {
+    if (*p != '/') {
         return Unknown;
     }
     ++p;
-    uint64_t id = 0;
-    while (*p >= '0' && *p <= '9') {
-        if (id > (UINT64_MAX - 9) / 10) {
-            return Unknown;
-        }
-        id = id * 10 + (*p - '0');
+    const char* token = p;
+    while ((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f')) {
         ++p;
     }
-    if (*p && *p != '/') {
+    if (static_cast<size_t>(p - token) != pinned_token_len || (*p && *p != '/')) {
         return Unknown;
     }
     try {
+        std::string t(token, pinned_token_len);
         {
             std::lock_guard<std::mutex> lock(pinned_lock);
-            auto i = pinned_databases.find(id);
+            auto i = pinned_databases.find(t);
             if (i == pinned_databases.end()) {
                 return Unknown;
             }
             r.db = i->second;
         }
-        r.id = id;
+        r.token = std::move(t);
         if (!*p) {
             // the directory
             r.rel.clear();
@@ -648,17 +672,25 @@ int qore_sqlite3_pin_database(Datasource* ds, const char* path, std::string& nam
             return -1;
         }
         db->leaf = qore_dbi_pinned_path_leaf(db->pin);
-        uint64_t id;
-        {
+        // the token is random, so that only the connection has the name of its database
+        std::string token;
+        while (true) {
+            if (make_token(token)) {
+                xsink->raiseErrnoException("FILESYSTEM-ACCESS-DENIED", errno, "the SQLite database '%s' cannot be "
+                    "opened in the directory checked by the sandbox, so the connection is refused: no random token "
+                    "could be made for its name", qore_sqlite3_msg_path(path).c_str());
+                return -1;
+            }
             std::lock_guard<std::mutex> lock(pinned_lock);
-            id = pinned_next_id++;
-            pinned_databases.emplace(id, db);
+            if (pinned_databases.emplace(token, db).second) {
+                break;
+            }
         }
         try {
-            name = std::string(pinned_prefix) + "/" + std::to_string(id) + "/" + db->leaf;
+            name = std::string(pinned_prefix) + "/" + token + "/" + db->leaf;
         } catch (std::bad_alloc&) {
             std::lock_guard<std::mutex> lock(pinned_lock);
-            pinned_databases.erase(id);
+            pinned_databases.erase(token);
             throw;
         }
     } catch (std::bad_alloc&) {
@@ -669,6 +701,43 @@ int qore_sqlite3_pin_database(Datasource* ds, const char* path, std::string& nam
     return 0;
 }
 
+bool qore_sqlite3_is_reserved_name(const char* name) {
+    if (!name || !*name || !strcmp(name, ":memory:")) {
+        return false;
+    }
+    // a component that is the name of the prefix directory (without its leading '/'), in any form of the path
+    const char* reserved = pinned_prefix + 1;
+    size_t reserved_len = pinned_prefix_len - 1;
+    for (const char* p = name; ; ) {
+        const char* end = strchr(p, '/');
+        size_t len = end ? static_cast<size_t>(end - p) : strlen(p);
+        if (len == reserved_len && !strncmp(p, reserved, len)) {
+            return true;
+        }
+        if (!end) {
+            break;
+        }
+        p = end + 1;
+    }
+    // the name that SQLite opens: the absolute path, with the links in it followed, which can reach the prefix
+    // without naming it
+    if (unix_vfs) {
+        try {
+            std::string full(unix_vfs->mxPathname + 1, '\0');
+            int rc = unix_vfs->xFullPathname(unix_vfs, name, static_cast<int>(full.size()), &full[0]);
+            // SQLITE_OK_SYMLINK is SQLITE_OK with an extended code; a name that cannot be made absolute cannot be
+            // opened either
+            if ((rc & 0xff) == SQLITE_OK && is_under_prefix(full.c_str())) {
+                return true;
+            }
+        } catch (std::bad_alloc&) {
+            // a name that cannot be checked is refused
+            return true;
+        }
+    }
+    return false;
+}
+
 void qore_sqlite3_unpin_database(const std::string& name) {
     Resolved r;
     if (resolve(name.c_str(), r) != Pinned) {
@@ -676,7 +745,7 @@ void qore_sqlite3_unpin_database(const std::string& name) {
     }
     {
         std::lock_guard<std::mutex> lock(pinned_lock);
-        pinned_databases.erase(r.id);
+        pinned_databases.erase(r.token);
     }
     // the directory is released with the last reference: here, or when a system call that uses it returns
 }

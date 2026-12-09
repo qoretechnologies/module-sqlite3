@@ -88,6 +88,18 @@ string sub memory() {
                 "sandbox, so the connection is refused: the system calls of the SQLite unix VFS cannot be replaced "
                 "(QORE_SQLITE3_TEST_NO_SYSTEM_CALLS is set)", ex.desc);
         }
+        # the path is given escaped in the error of the module
+        string bad = binary_to_string(binary(dir.path + "/caf") + <e9> + binary(".db"), "UTF-8");
+        try {
+            p.callFunction("write_rows", bad, "a");
+            fail("a restricted connection was opened");
+        } catch (hash<ExceptionInfo> ex) {
+            assertEq("FILESYSTEM-ACCESS-DENIED", ex.err);
+            assertTrue(ex.desc.isEncodingValid(), "the description is valid");
+            assertEq("the SQLite database '" + dir.path + "/caf\\xe9.db' cannot be opened in the directory checked "
+                "by the sandbox, so the connection is refused: the system calls of the SQLite unix VFS cannot be "
+                "replaced (QORE_SQLITE3_TEST_NO_SYSTEM_CALLS is set)", ex.desc);
+        }
         Dir d();
         d.chdir(dir.path);
         assertEq((), d.list() ?? (), "no file is created");

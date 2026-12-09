@@ -80,6 +80,30 @@ int sub open_fail(string db) {
     return 0;
 }
 
+list<auto> sub attach_read(string db, string other) {
+    Datasource ds(\"sqlite3\", \"\", \"\", db);
+    ds.open();
+    on_exit ds.close();
+    ds.exec(sprintf(\"attach database '%s' as x\", other));
+    return map $1.v, ds.selectRows(\"select v from x.t order by v\");
+}
+
+sub vacuum_into(string db, string target) {
+    Datasource ds(\"sqlite3\", \"\", \"\", db);
+    # VACUUM cannot run in a transaction
+    ds.setAutoCommit(True);
+    ds.open();
+    on_exit ds.close();
+    ds.exec(sprintf(\"vacuum into '%s'\", target));
+}
+
+sub set_directory(string db, string pragma, string dir) {
+    Datasource ds(\"sqlite3\", \"\", \"\", db);
+    ds.open();
+    on_exit ds.close();
+    ds.exec(sprintf(\"pragma %s = '%s'\", pragma, dir));
+}
+
 int sub open_close(string db, int count) {
     for (int i = 0; i < count; ++i) {
         Datasource ds(\"sqlite3\", \"\", \"\", db);
@@ -105,6 +129,7 @@ int sub open_close(string db, int count) {
         addTestCase("a path that names a directory is refused", \testDirectoryPath());
         addTestCase("a path with a byte that is not valid is named escaped", \testInvalidBytePath());
         addTestCase("a name under the prefix that is not pinned names no file", \testUnknownPinnedName());
+        addTestCase("the names under the prefix are refused in every sandbox", \testReservedNames());
         addTestCase("connections opened and closed in several threads", \testConcurrent());
         addTestCase("failed opens release their pinned directory", \testFailedOpenRelease());
         set_return_value(main());
@@ -166,7 +191,13 @@ int sub open_close(string db, int count) {
         Program p = sandboxed(dir.path, QSEC_READ | QSEC_WRITE | QSEC_CREATE);
         string name = p.callFunction("db_name", dir.path + "/a.db");
         # the database is opened through the directory held, by its name
-        assertRegex("^/\\.qore-sqlite3-pinned/[0-9]+/a\\.db$", name);
+        # the name has a random token of 128 bits, which only the connection has
+        assertRegex("^/\\.qore-sqlite3-pinned/[0-9a-f]{32}/a\\.db$", name);
+        string name2 = p.callFunction("db_name", dir.path + "/a.db");
+        assertNeq(name, name2, "each connection has a token of its own");
+        # the tokens are random, not a sequence: their first 64 bits differ (the same in two random tokens with a
+        # probability of 2^-64)
+        assertNeq(name.substr(22, 16), name2.substr(22, 16), "the tokens are random");
         assertTrue(is_file(dir.path + "/a.db"), "the database is created in the directory checked");
 
         # without a sandbox, the database is opened by the path given
@@ -360,13 +391,20 @@ int sub open_close(string db, int count) {
         TmpDir dir("sqlite-pin-invalid");
         Program p = sandboxed(dir.path, QSEC_READ | QSEC_WRITE | QSEC_CREATE);
         string bad = binary_to_string(binary(dir.path + "/caf") + <e9> + binary("/"), "UTF-8");
+        # the Qore library refuses a path that names a directory; the text of its error is the library's, which its
+        # own tests check
+        assertThrows("DATASOURCE-PATH-ERROR", \p.callFunction(), ("write_rows", bad, NOTHING, "a"));
+        assertEq((), files(dir.path), "nothing is created");
+        # the errors of the module give the path escaped: a reserved name
+        string reserved = binary_to_string(binary("/.qore-sqlite3-pinned/caf") + <e9> + binary(".db"), "UTF-8");
         try {
-            p.callFunction("write_rows", bad, NOTHING, "a");
-            fail("a path that names a directory is opened");
+            p.callFunction("read_rows", reserved);
+            fail("a reserved name is opened");
         } catch (hash<ExceptionInfo> ex) {
-            assertEq("DATASOURCE-PATH-ERROR", ex.err);
+            assertEq("FILESYSTEM-ACCESS-DENIED", ex.err);
             assertTrue(ex.desc.isEncodingValid(), "the description is valid");
-            assertRegex("caf\\\\xe9/", ex.desc);
+            assertEq("the SQLite database '/.qore-sqlite3-pinned/caf\\xe9.db' cannot be opened: it is a reserved "
+                "internal name of the sqlite3 module", ex.desc);
         }
         # the connection error of a database that is not restricted names the path escaped
         string missing = binary_to_string(binary(dir.path + "/missing-caf") + <e9> + binary("/x.db"), "UTF-8");
@@ -386,26 +424,75 @@ int sub open_close(string db, int count) {
         Program p = sandboxed(dir.path, QSEC_READ | QSEC_WRITE | QSEC_CREATE);
         # a pinned database, whose name is used by a connection that is not restricted while it is open
         p.callFunction("write_rows", dir.path + "/u.db", NOTHING, "a");
-        # names under the prefix that are not a file of a pinned database are not opened, nor created
-        foreach string name in ("/.qore-sqlite3-pinned/999999999/u.db", "/.qore-sqlite3-pinned/x/u.db",
-                "/.qore-sqlite3-pinned/u.db", "/.qore-sqlite3-pinned") {
-            Datasource ds("sqlite3", "", "", name);
-            assertThrows("SQLITE3-CONNECT-ERROR", \ds.open(), (), name);
-        }
-        # the name of a database that is held open with another file name, or another directory, names no file
+        # names under the prefix are reserved: they are not opened, nor created, by code that no sandbox restricts
         string name = p.callFunction("hold", dir.path + "/u.db");
         on_exit p.callFunction("release");
         (*string prefix, *string leaf) = (name =~ x/^(.*\/)([^\/]+)$/);
         assertEq("u.db", leaf);
-        foreach string other in (prefix + "other.db", prefix + "u.dbx", prefix + "u.db/x", prefix + "../u.db",
-                prefix + "x/u.db") {
+        foreach string other in ("/.qore-sqlite3-pinned/999999999/u.db", "/.qore-sqlite3-pinned/x/u.db",
+                "/.qore-sqlite3-pinned/u.db", "/.qore-sqlite3-pinned", name, prefix + "other.db", prefix + "u.dbx",
+                prefix + "u.db/x", prefix + "../u.db", prefix + "x/u.db") {
             Datasource ds("sqlite3", "", "", other);
-            assertThrows("SQLITE3-CONNECT-ERROR", \ds.open(), (), other);
+            assertThrows("FILESYSTEM-ACCESS-DENIED", "reserved internal name", \ds.open(), (), other);
         }
-        # in a sandbox, such a name is checked against the policy as any other path
-        assertThrows("FILESYSTEM-ACCESS-DENIED", \p.callFunction(), ("read_rows",
+        # nor in a sandbox
+        assertThrows("FILESYSTEM-ACCESS-DENIED", "reserved internal name", \p.callFunction(), ("read_rows",
             "/.qore-sqlite3-pinned/1/u.db"));
         assertEq(("u.db",), files(dir.path));
+    }
+
+    #! the names under the prefix are the module's own: no code can name the database of another connection with one
+    testReservedNames() {
+        TmpDir dir("sqlite-pin-reserved");
+        TmpDir other("sqlite-pin-reserved-b");
+        # program A pins its database and holds it open
+        Program a = sandboxed(dir.path, QSEC_READ | QSEC_WRITE | QSEC_CREATE);
+        a.callFunction("write_rows", dir.path + "/secret.db", NOTHING, "TOPSECRET");
+        string name = a.callFunction("hold", dir.path + "/secret.db");
+        on_exit a.callFunction("release");
+        string prefix = (name =~ x/^(.*\/)[^\/]+$/)[0];
+        # a link in the directory of program B to the prefix, and one to the directory of the pinned database
+        symlink("/.qore-sqlite3-pinned", other.path + "/l");
+        symlink(prefix, other.path + "/m");
+        list<string> names = (name, "/" + name, "/." + name, "/.qore-sqlite3-pinned/../" + name,
+            other.path + "/l" + name.substr(21), other.path + "/m/secret.db");
+
+        # program B: every path is allowed except the directory of program A
+        SandboxManager sm();
+        sm.setNetworkDefaultPolicy(False);
+        sm.setFilesystemDefaultPolicy(True);
+        sm.addFilesystemDeniedPath(dir.path);
+%ifdef HAVE_SANDBOX_RAW_DATASOURCE_POLICY
+        sm.setRawDatasourcePolicy(True);
+%endif
+        Program b(PO_NEW_STYLE);
+        b.setSandboxManager(sm);
+        b.parse(Code, "sqlite-reserved");
+        # and code that no sandbox restricts, with a database of its own
+        Program u(PO_NEW_STYLE);
+        u.parse(Code, "sqlite-unrestricted");
+
+        foreach string n in (names) {
+            foreach Program prog in (b, u) {
+                string label = sprintf("%s: %s", prog == b ? "sandboxed" : "unrestricted", n);
+                foreach string db in (":memory:", other.path + "/b.db") {
+                    assertThrows("FILESYSTEM-ACCESS-DENIED", "reserved internal name", \prog.callFunction(),
+                        ("attach_read", db, n), "attach " + label);
+                    assertThrows("FILESYSTEM-ACCESS-DENIED", "reserved internal name", \prog.callFunction(),
+                        ("vacuum_into", db, n + "-planted"), "vacuum into " + label);
+                }
+                assertThrows("FILESYSTEM-ACCESS-DENIED", "reserved internal name", \prog.callFunction(),
+                    ("read_rows", n), "connect " + label);
+                assertThrows("FILESYSTEM-ACCESS-DENIED", "reserved internal name", \prog.callFunction(),
+                    ("write_rows", n, NOTHING, "PLANTED"), "connect for writing " + label);
+            }
+        }
+        # a directory of temporary files is refused too, also for code that no sandbox restricts
+        assertThrows("FILESYSTEM-ACCESS-DENIED", "reserved internal name", \u.callFunction(),
+            ("set_directory", ":memory:", "temp_store_directory", prefix), "temp_store_directory");
+        # nothing was read or written in the directory of program A
+        assertEq(("secret.db",), files(dir.path));
+        assertEq(("TOPSECRET",), a.callFunction("read_rows", dir.path + "/secret.db"));
     }
 
     testConcurrent() {
