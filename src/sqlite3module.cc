@@ -77,6 +77,15 @@ static int qore_sqlite3_authorizer_intern(int code, const char* arg1, const char
     } else if (code != SQLITE_ATTACH) {
         return SQLITE_OK;
     }
+#ifdef QORE_SQLITE3_PINNED_VFS
+    // the names under the prefix of pinned databases are the module's own, whatever the policy; a name that is not a
+    // literal (arg1 is null) is refused below in a sandbox (module-sqlite3#23)
+    if (qore_sqlite3_is_reserved_name(code == SQLITE_PRAGMA ? arg2 : arg1)) {
+        return qore_sqlite3_auth_deny(code == SQLITE_PRAGMA
+            ? "an SQLite temporary or data directory cannot be a reserved internal name of the sqlite3 module"
+            : "an SQLite ATTACH or VACUUM INTO file name cannot be a reserved internal name of the sqlite3 module");
+    }
+#endif
     QoreSandboxManagerHelper smh(QoreSandboxManagerHelper::Policy);
     if (!smh) {
         return SQLITE_OK;
@@ -190,26 +199,40 @@ static sqlite3* qore_sqlite3_init(Datasource* ds, ExceptionSink* xsink, std::str
 
     // Check filesystem sandbox access (skip for an in-memory database)
     const char* dbname = ds->getDBName();
+#ifdef QORE_SQLITE3_PINNED_VFS
+    // the names under the prefix of pinned databases are the module's own, whatever the policy; a URI is refused below
+    // in a sandbox (module-sqlite3#23)
+    if (qore_sqlite3_is_reserved_name(dbname)) {
+        xsink->raiseException("FILESYSTEM-ACCESS-DENIED", "the SQLite database '%s' cannot be opened: it is a "
+            "reserved internal name of the sqlite3 module", qore_sqlite3_msg_path(dbname).c_str());
+        return nullptr;
+    }
+#endif
 #ifdef QORE_HAS_DBI_CHECK_CONNECT_PATH
     // the file is checked against the policy of the code that chose it (captured on the Datasource), not of the code
     // that opens the connection (qore#5747); a URI cannot be checked
     if (!strncasecmp(dbname, "file:", 5) && qore_dbi_connect_restricted(ds)) {
         xsink->raiseException("FILESYSTEM-ACCESS-DENIED", "the SQLite database '%s' is a URI, which cannot be checked "
-            "against the sandbox", dbname);
+            "against the sandbox", qore_sqlite3_msg_path(dbname).c_str());
         return nullptr;
     }
-#ifdef QORE_SQLITE3_PINNED_VFS
-    // a database of a connection that a sandbox restricts is checked and pinned: it is opened through the pinned
-    // VFS, which reaches the file checked and its journal in the directory checked (qore#7605)
     if (strcmp(dbname, ":memory:") && qore_dbi_connect_restricted(ds)) {
+#ifdef QORE_SQLITE3_PINNED_VFS
+        // a database of a connection that a sandbox restricts is checked and pinned: it is opened through the pinned
+        // VFS, which reaches the file checked and its journal in the directory checked (qore#7605,
+        // module-sqlite3#23)
         if (qore_sqlite3_pin_database(ds, dbname, pinned, xsink)) {
             return nullptr;
         }
-    } else
-#endif
-    if (strcmp(dbname, ":memory:")
-        && qore_dbi_check_connect_path(ds, dbname, QSEC_READ | QSEC_WRITE | QSEC_CREATE, xsink)) {
+#else
+        // without the pinned path of the library (or on Windows), the file could be replaced between the check and
+        // the open: the connection is refused, never opened by its path (module-sqlite3#23)
+        xsink->raiseException("FILESYSTEM-ACCESS-DENIED", "the SQLite database '%s' cannot be opened in the "
+            "directory checked by the sandbox, so the connection is refused: this module is built without the pinned "
+            "connect path of the Qore library (QORE_HAS_DBI_PIN_CONNECT_PATH) or for Windows",
+            qore_sqlite3_msg_path(dbname).c_str());
         return nullptr;
+#endif
     }
 #else
     {
@@ -219,12 +242,15 @@ static sqlite3* qore_sqlite3_init(Datasource* ds, ExceptionSink* xsink, std::str
             // the path check cannot see
             if (!strncasecmp(dbname, "file:", 5)) {
                 xsink->raiseException("FILESYSTEM-ACCESS-DENIED", "the SQLite database '%s' is a URI, which cannot "
-                    "be checked against the sandbox", dbname);
+                    "be checked against the sandbox", qore_sqlite3_msg_path(dbname).c_str());
                 return nullptr;
             }
-            // SQLite databases need read/write access (or create for new files)
-            if (strcmp(dbname, ":memory:")
-                && !smh->checkFilesystemAccess(dbname, QSEC_READ | QSEC_WRITE | QSEC_CREATE, xsink)) {
+            // without the pinned path of the library, the file could be replaced between a check and the open: a
+            // database file is refused, never opened by its path (module-sqlite3#23)
+            if (strcmp(dbname, ":memory:")) {
+                xsink->raiseException("FILESYSTEM-ACCESS-DENIED", "the SQLite database '%s' cannot be opened in the "
+                    "directory checked by the sandbox, so the connection is refused: this module is built without "
+                    "the pinned connect path of the Qore library", qore_sqlite3_msg_path(dbname).c_str());
                 return nullptr;
             }
         }
@@ -257,7 +283,8 @@ static sqlite3* qore_sqlite3_init(Datasource* ds, ExceptionSink* xsink, std::str
         return nullptr;
     }
     if (ret != SQLITE_OK) {
-        xsink->raiseException("SQLITE3-CONNECT-ERROR", "cannot open %s: %s", ds->getDBName(),
+        xsink->raiseException("SQLITE3-CONNECT-ERROR", "cannot open %s: %s",
+            qore_sqlite3_msg_path(ds->getDBName()).c_str(),
             db ? sqlite3_errmsg(db) : sqlite3_errstr(ret));
         return nullptr;
     }
@@ -269,7 +296,8 @@ static sqlite3* qore_sqlite3_init(Datasource* ds, ExceptionSink* xsink, std::str
 
     // checks the files that SQL opens (ATTACH, VACUUM INTO) against the sandbox of the code that runs it
     if (sqlite3_set_authorizer(db, qore_sqlite3_authorizer, nullptr) != SQLITE_OK) {
-        xsink->raiseException("SQLITE3-CONNECT-ERROR", "cannot set the authorizer of %s: %s", ds->getDBName(),
+        xsink->raiseException("SQLITE3-CONNECT-ERROR", "cannot set the authorizer of %s: %s",
+            qore_sqlite3_msg_path(ds->getDBName()).c_str(),
             sqlite3_errmsg(db));
         return nullptr;
     }

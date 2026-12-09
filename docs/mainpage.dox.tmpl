@@ -61,17 +61,34 @@ Datasource ds("sqlite3:@/tmp/my-file.sqlite(utf8)");
     database (its journal, write-ahead log and lock files) and temporary files in the system's temporary directory,
     which are not checked separately.
 
-    On Linux, with a %Qore version that pins the local path of a connection (\c QORE_HAS_DBI_PIN_CONNECT_PATH), the
-    database of a connection that a sandbox restricts is opened in the directory that was checked: the database file
-    and the journal files that SQLite creates next to it are opened in that directory, by name, without following a
-    symbolic link, whatever its path names after the check; the name of the database that SQLite reports
-    (\c PRAGMA \c database_list) is then a \c /proc/self/fd/ path, so such a connection needs \c /proc.  Such a
-    connection has no shared memory, so WAL mode (\c PRAGMA \c journal_mode \c = \c wal) is not available: the
-    journal mode is unchanged, and a database in WAL mode cannot be read.  Otherwise, and
-    for \c ATTACH, a file is checked by its path, so a file that is replaced after the check (a symbolic link to a
-    file outside the sandbox root, made by code that can create one inside it) is opened as it is then; an
-    \c ATTACH file is checked when the statement is compiled and opened when it runs, which for a prepared statement
-    (SQLStatement) can be much later.
+    With a %Qore version that pins the local path of a connection (\c QORE_HAS_DBI_PIN_CONNECT_PATH), the database of
+    a connection that a sandbox restricts is opened in the directory that was checked, on every POSIX system (Linux,
+    macOS and others): the database file and the journal files that SQLite creates next to it are opened in that
+    directory, by name, without following a symbolic link, whatever its path names after the check.  A path that
+    names a directory (that ends with \c "/", \c "." or \c "..") is refused with \c DATASOURCE-PATH-ERROR.  The
+    name of the database that SQLite reports (\c PRAGMA \c database_list) is then a name under
+    \c /.qore-sqlite3-pinned/, which the driver maps to the directory held; that directory does not exist, and a name
+    under it that is not the file of an open connection names no file.  These names are reserved for the driver's
+    internal use: a database file of a connection, a file to \c ATTACH or \c VACUUM \c INTO, or a temporary or data
+    directory given as a literal name that is under \c /.qore-sqlite3-pinned/, or that reaches it through a symbolic
+    link, is refused with \c FILESYSTEM-ACCESS-DENIED.  In code that a sandbox restricts, every such name is a
+    literal (a URI and an \c ATTACH name that is not a literal are refused there), so the refusal is complete; code
+    that no sandbox restricts can still give a name that is not checked (a URI, a computed or bound \c ATTACH name),
+    which gains it nothing, as it can open any file that the process can.  The name of each database also has a
+    random token that only its connection has: it is this token, not the check of the name, that keeps a symbolic
+    link that is replaced after the check from reaching the database of another connection.  A connection that a
+    sandbox restricts has no shared memory, so WAL mode (\c PRAGMA \c journal_mode \c = \c wal) is not available:
+    the journal mode is unchanged, and a database in WAL mode cannot be read.
+
+    The driver maps these names by replacing the system calls of the SQLite \c unix VFS that take a file name, once,
+    when it is loaded; every other name is given to the system call that was there before.  Where it cannot (a
+    module built against a %Qore version without the pinned path, Windows, an SQLite library whose \c unix VFS cannot
+    replace its system calls, or another component that replaced one of them after the driver), a connection that a
+    sandbox restricts is refused with \c FILESYSTEM-ACCESS-DENIED: it is never opened by its path.  A connection that
+    no sandbox restricts is opened by its path, as before.  For \c ATTACH, a file is checked by its path, so a file
+    that is replaced after the check (a symbolic link to a file outside the sandbox root, made by code that can
+    create one inside it) is opened as it is then; an \c ATTACH file is checked when the statement is compiled and
+    opened when it runs, which for a prepared statement (SQLStatement) can be much later.
 
     The driver has no options, so an option cannot choose the database file.  In a %Qore version with DBI
     destination options (\c QORE_HAVE_DBI_DESTINATION_OPTIONS), it declares so (\c DBI_CAP_DESTINATION_OPTIONS),

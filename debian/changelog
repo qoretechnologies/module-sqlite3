@@ -1,3 +1,9 @@
+qore-sqlite3-module (1.2.1~git20261209.1-0qore1~ubuntu26.04) resolute; urgency=medium
+
+  * Update to version 1.2.1.
+
+ -- David Nichols <david@qore.org>  Wed, 09 Dec 2026 12:00:00 +0100
+
 qore-sqlite3-module (1.2.0~git20260928.1-0qore1~ubuntu26.04) resolute; urgency=medium
 
   * Package the DBI driver, documentation and debug symbols.

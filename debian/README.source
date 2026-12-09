@@ -32,10 +32,10 @@ dh_strip is appropriate.
 Source and binary builds
 ------------------------
 
-Use a fresh version for every changed upload. This snapshot precedes the 1.2.0
+Use a fresh version for every changed upload. This snapshot precedes the 1.2.1
 release. From a clean committed checkout:
 
-    version=1.2.0~git20260928.1
+    version=1.2.1~git20261209.1
     mkdir -p ../sqlite3-package-work
     git archive --format=tar --prefix="qore-sqlite3-module-$version/" \
         HEAD -- . ':!debian' | xz > \
