@@ -1,0 +1,105 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+
+%modern
+%requires QUnit
+%requires FsUtil
+%prepend-module-path "${SCRIPT_DIR}/../build"
+
+%exec-class SqliteNoSystemCallsTest
+
+#! A connection that a sandbox restricts is refused where the module cannot open it in its pinned directory
+/** The module opens the database of such a connection with a name that the system calls of the SQLite unix VFS map to
+    the directory held (module-sqlite3#23); where they cannot be replaced, the connection is refused, never opened by
+    its path.  The test makes the module behave so with the environment variable QORE_SQLITE3_TEST_NO_SYSTEM_CALLS,
+    which exists for this test only and is read when the module is loaded: the module is loaded at run time, after the
+    variable is set.
+*/
+class SqliteNoSystemCallsTest inherits QUnit::Test {
+    public {
+        #! the code of the sandboxed program
+        const Code = "list<auto> sub write_rows(string db, softlist<auto> rows) {
+    Datasource ds(\"sqlite3\", \"\", \"\", db);
+    ds.open();
+    on_exit ds.close();
+    ds.exec(\"create table if not exists t (v varchar(20))\");
+    map ds.exec(\"insert into t values (%v)\", $1), rows;
+    ds.commit();
+    return map $1.v, ds.selectRows(\"select v from t order by v\");
+}
+
+string sub memory() {
+    Datasource ds(\"sqlite3\", \"\", \"\", \":memory:\");
+    ds.open();
+    on_exit ds.close();
+    return ds.selectRow(\"select 'mem' as v\").v;
+}
+";
+    }
+
+    constructor() : QUnit::Test("SqliteNoSystemCallsTest", "1.0", \ARGV) {
+        setenv("QORE_SQLITE3_TEST_NO_SYSTEM_CALLS", "1");
+        load_module("sqlite3");
+        addTestCase("a restricted connection is refused without the system calls", \testRefused());
+        addTestCase("a connection that is not restricted is opened by its path", \testUnrestricted());
+        set_return_value(main());
+    }
+
+    setUp() {
+        if (!haveDbiSandboxCheck()) {
+            testSkip("this Qore does not check DBI connections against the sandbox");
+        }
+    }
+
+    #! returns True if Qore checks DBI connections against the sandbox (qore#5747): it has DBI_CAP_LOCAL_ONLY
+    static bool haveDbiSandboxCheck() {
+        Program p(PO_NEW_STYLE);
+        try {
+            p.parse("int sub f() { return DBI_CAP_LOCAL_ONLY; }", "check");
+            return True;
+        } catch (hash<ExceptionInfo> ex) {
+            return False;
+        }
+    }
+
+    #! returns a program in a sandbox that allows only \a allowed
+    static Program sandboxed(string allowed) {
+        SandboxManager sm();
+        sm.setNetworkDefaultPolicy(False);
+        sm.setFilesystemDefaultPolicy(False);
+        sm.addFilesystemAllowedPath(allowed, QSEC_READ | QSEC_WRITE | QSEC_CREATE);
+        # the sandboxed code chooses the database file (qore#8320, qore#8455)
+        sm.setRawDatasourcePolicy(True);
+        Program p(PO_NEW_STYLE);
+        p.setSandboxManager(sm);
+        p.parse(Code, "sqlite-no-system-calls");
+        return p;
+    }
+
+    testRefused() {
+        TmpDir dir("sqlite-nosc");
+        Program p = sandboxed(dir.path);
+        try {
+            p.callFunction("write_rows", dir.path + "/a.db", "a");
+            fail("a restricted connection was opened");
+        } catch (hash<ExceptionInfo> ex) {
+            assertEq("FILESYSTEM-ACCESS-DENIED", ex.err);
+            assertEq("the SQLite database '" + dir.path + "/a.db' cannot be opened in the directory checked by the "
+                "sandbox, so the connection is refused: the system calls of the SQLite unix VFS cannot be replaced "
+                "(QORE_SQLITE3_TEST_NO_SYSTEM_CALLS is set)", ex.desc);
+        }
+        Dir d();
+        d.chdir(dir.path);
+        assertEq((), d.list() ?? (), "no file is created");
+        # an in-memory database has no file
+        assertEq("mem", p.callFunction("memory"));
+    }
+
+    testUnrestricted() {
+        TmpDir dir("sqlite-nosc-open");
+        Datasource ds("sqlite3", "", "", dir.path + "/u.db");
+        ds.open();
+        on_exit ds.close();
+        assertEq(realpath(dir.path) + "/u.db", ds.selectRow("pragma database_list").file);
+    }
+}
