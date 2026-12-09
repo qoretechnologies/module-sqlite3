@@ -82,6 +82,8 @@ int sub open_fail(string db) {
 
 list<auto> sub attach_read(string db, string other) {
     Datasource ds(\"sqlite3\", \"\", \"\", db);
+    # no transaction is left open by the select
+    ds.setAutoCommit(True);
     ds.open();
     on_exit ds.close();
     ds.exec(sprintf(\"attach database '%s' as x\", other));
@@ -454,7 +456,7 @@ int sub open_close(string db, int count) {
         # a link in the directory of program B to the prefix, and one to the directory of the pinned database
         symlink("/.qore-sqlite3-pinned", other.path + "/l");
         symlink(prefix, other.path + "/m");
-        list<string> names = (name, "/" + name, "/." + name, "/.qore-sqlite3-pinned/../" + name,
+        list<string> names = (name, "/" + name, "/." + name, "/.." + name, "/.qore-sqlite3-pinned/../" + name,
             other.path + "/l" + name.substr(21), other.path + "/m/secret.db");
 
         # program B: every path is allowed except the directory of program A
@@ -487,9 +489,25 @@ int sub open_close(string db, int count) {
                     ("write_rows", n, NOTHING, "PLANTED"), "connect for writing " + label);
             }
         }
+        # a name under the prefix that is too long to be made absolute (so its resolved path cannot be checked) is
+        # refused by its leading component
+        string long_name = "/.qore-sqlite3-pinned/" + strmul("x/", 300) + "y.db";
+        foreach Program prog in (b, u) {
+            string label = prog == b ? "sandboxed" : "unrestricted";
+            assertThrows("FILESYSTEM-ACCESS-DENIED", "reserved internal name", \prog.callFunction(),
+                ("read_rows", long_name), "long name " + label);
+            assertThrows("FILESYSTEM-ACCESS-DENIED", "reserved internal name", \prog.callFunction(),
+                ("attach_read", ":memory:", long_name), "attach long name " + label);
+        }
         # a directory of temporary files is refused too, also for code that no sandbox restricts
         assertThrows("FILESYSTEM-ACCESS-DENIED", "reserved internal name", \u.callFunction(),
             ("set_directory", ":memory:", "temp_store_directory", prefix), "temp_store_directory");
+        # a directory of that name elsewhere is an ordinary directory
+        string own = other.path + "/.qore-sqlite3-pinned";
+        mkdir(own);
+        assertEq(("x",), b.callFunction("write_rows", own + "/x.db", NOTHING, "x"), "sandboxed");
+        assertEq(("x", "y"), u.callFunction("write_rows", own + "/x.db", NOTHING, "y"), "unrestricted");
+        assertEq(("x", "y"), u.callFunction("attach_read", ":memory:", own + "/x.db"), "attach");
         # nothing was read or written in the directory of program A
         assertEq(("secret.db",), files(dir.path));
         assertEq(("TOPSECRET",), a.callFunction("read_rows", dir.path + "/secret.db"));

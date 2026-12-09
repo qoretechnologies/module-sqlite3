@@ -1,0 +1,109 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+
+%modern
+%requires QUnit
+%requires FsUtil
+%prepend-module-path "${SCRIPT_DIR}/../build"
+
+%exec-class SqliteNoEntropyTest
+
+#! A connection that a sandbox restricts is refused where no random token can be made for the name of its database
+/** The name under which the module opens the database of such a connection has a random token from getentropy()
+    (module-sqlite3#23); where that fails, the connection is refused, never opened by its path.  On Linux, the test
+    runs itself in a child process with the preload fixture build/libsqlite3_no_entropy.so
+    (test/sqlite3-no-entropy.cpp), whose getentropy() fails; the fixture must be built there.  Other systems have no
+    such fixture.
+*/
+class SqliteNoEntropyTest inherits QUnit::Test {
+    public {
+        #! the code of the sandboxed program
+        const Code = "list<auto> sub write_rows(string db, softlist<auto> rows) {
+    Datasource ds(\"sqlite3\", \"\", \"\", db);
+    ds.open();
+    on_exit ds.close();
+    ds.exec(\"create table if not exists t (v varchar(20))\");
+    map ds.exec(\"insert into t values (%v)\", $1), rows;
+    ds.commit();
+    return map $1.v, ds.selectRows(\"select v from t order by v\");
+}
+";
+
+        #! the environment variable that tells the child process that it runs with the fixture
+        const ChildEnv = "QORE_SQLITE3_TEST_NO_ENTROPY_CHILD";
+    }
+
+    constructor() : QUnit::Test("SqliteNoEntropyTest", "1.0", \ARGV) {
+        if (ENV{ChildEnv}) {
+            addTestCase("a restricted connection is refused without a random token", \testRefused());
+            addTestCase("a connection that is not restricted is opened by its path", \testUnrestricted());
+        } else {
+            addTestCase("the child process with getentropy() failing passes", \testChild());
+        }
+        set_return_value(main());
+    }
+
+    #! returns True if Qore checks DBI connections against the sandbox (qore#5747): it has DBI_CAP_LOCAL_ONLY
+    static bool haveDbiSandboxCheck() {
+        Program p(PO_NEW_STYLE);
+        try {
+            p.parse("int sub f() { return DBI_CAP_LOCAL_ONLY; }", "check");
+            return True;
+        } catch (hash<ExceptionInfo> ex) {
+            return False;
+        }
+    }
+
+    testChild() {
+        if (PlatformOS != "Linux") {
+            testSkip("the preload fixture that makes getentropy() fail is built on Linux only");
+        }
+        string fixture = realpath(get_script_dir() + "/../build") + "/libsqlite3_no_entropy.so";
+        assertTrue(is_file(fixture), "the preload fixture " + fixture + " is built");
+        # the interpreter that runs this test
+        string qore = readlink("/proc/self/exe");
+        int rc;
+        string out = backquote(sprintf("env %s=1 LD_PRELOAD='%s' '%s' -b --enable-debug '%s' 2>&1", ChildEnv,
+            fixture, qore, get_script_path()), \rc);
+        assertEq(0, rc, out);
+        assertRegex("^Ran 2 test cases, 2 succeeded", (out =~ x/^(Ran .*)$/m)[0] ?? "", out);
+    }
+
+    testRefused() {
+        if (!haveDbiSandboxCheck()) {
+            fail("this Qore does not check DBI connections against the sandbox");
+        }
+        TmpDir dir("sqlite-noent");
+        SandboxManager sm();
+        sm.setNetworkDefaultPolicy(False);
+        sm.setFilesystemDefaultPolicy(False);
+        sm.addFilesystemAllowedPath(dir.path, QSEC_READ | QSEC_WRITE | QSEC_CREATE);
+        sm.setRawDatasourcePolicy(True);
+        Program p(PO_NEW_STYLE);
+        p.setSandboxManager(sm);
+        p.parse(Code, "sqlite-no-entropy");
+        try {
+            p.callFunction("write_rows", dir.path + "/a.db", "a");
+            fail("a restricted connection was opened");
+        } catch (hash<ExceptionInfo> ex) {
+            assertEq("FILESYSTEM-ACCESS-DENIED", ex.err);
+            assertEq(EIO, ex.arg);
+            assertRegex("^the SQLite database '" + dir.path + "/a\\.db' cannot be opened in the directory checked by "
+                "the sandbox, so the connection is refused: no random token could be made for its name",
+                ex.desc);
+        }
+        Dir d();
+        d.chdir(dir.path);
+        assertEq((), d.list() ?? (), "no file is created");
+    }
+
+    testUnrestricted() {
+        TmpDir dir("sqlite-noent-open");
+        Datasource ds("sqlite3", "", "", dir.path + "/u.db");
+        ds.open();
+        on_exit ds.close();
+        ds.exec("create table t (v int)");
+        ds.commit();
+        assertEq(realpath(dir.path) + "/u.db", ds.selectRow("pragma database_list").file);
+    }
+}

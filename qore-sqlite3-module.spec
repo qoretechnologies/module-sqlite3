@@ -12,7 +12,7 @@
 %bcond_without docs
 Name: qore-sqlite3-module
 Version: 1.2.1
-Release: 2%{?dist}
+Release: 1%{?dist}
 Summary: SQLite database driver for Qore
 License: MIT
 URL: https://github.com/qoretechnologies/module-sqlite3

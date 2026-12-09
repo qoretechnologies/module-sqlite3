@@ -64,6 +64,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(sqlite3_open_interrupt SHARED test/sqlite3-open-interrupt.cpp)
     target_link_libraries(sqlite3_open_interrupt PRIVATE "-Wl,--no-as-needed" ${SQLITE3_LDFLAGS}
         ${QORE_LIBRARY} ${CMAKE_DL_LIBS})
+    # Preload fixture that makes getentropy() fail, for test/sandbox-no-entropy.qtest
+    add_library(sqlite3_no_entropy SHARED test/sqlite3-no-entropy.cpp)
+    target_link_libraries(sqlite3_no_entropy PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
 qore_dist(${PROJECT_VERSION})

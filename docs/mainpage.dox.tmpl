@@ -70,10 +70,15 @@ Datasource ds("sqlite3:@/tmp/my-file.sqlite(utf8)");
     \c /.qore-sqlite3-pinned/, which the driver maps to the directory held; that directory does not exist, and a name
     under it that is not the file of an open connection names no file.  These names are reserved for the driver's
     internal use: a database file of a connection, a file to \c ATTACH or \c VACUUM \c INTO, or a temporary or data
-    directory whose path is under \c /.qore-sqlite3-pinned/, has a component with that name, or reaches it through a
-    symbolic link, is refused with \c FILESYSTEM-ACCESS-DENIED, for all code.  A connection that a sandbox restricts
-    has no shared memory, so WAL mode (\c PRAGMA \c journal_mode \c = \c wal) is not available: the journal mode is
-    unchanged, and a database in WAL mode cannot be read.
+    directory given as a literal name that is under \c /.qore-sqlite3-pinned/, or that reaches it through a symbolic
+    link, is refused with \c FILESYSTEM-ACCESS-DENIED.  In code that a sandbox restricts, every such name is a
+    literal (a URI and an \c ATTACH name that is not a literal are refused there), so the refusal is complete; code
+    that no sandbox restricts can still give a name that is not checked (a URI, a computed or bound \c ATTACH name),
+    which gains it nothing, as it can open any file that the process can.  The name of each database also has a
+    random token that only its connection has: it is this token, not the check of the name, that keeps a symbolic
+    link that is replaced after the check from reaching the database of another connection.  A connection that a
+    sandbox restricts has no shared memory, so WAL mode (\c PRAGMA \c journal_mode \c = \c wal) is not available:
+    the journal mode is unchanged, and a database in WAL mode cannot be read.
 
     The driver maps these names by replacing the system calls of the SQLite \c unix VFS that take a file name, once,
     when it is loaded; every other name is given to the system call that was there before.  Where it cannot (a

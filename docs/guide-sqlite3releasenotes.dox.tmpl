@@ -21,6 +21,10 @@
       on every POSIX system; such a connection cannot use WAL mode, and where the driver cannot open it so, it is
       refused (see @ref sqlite3sandbox)
       (<a href="https://github.com/qoretechnologies/module-sqlite3/issues/23">issue 23</a>)
+    - names under \c /.qore-sqlite3-pinned/, which the driver reserves for its internal use, are refused with
+      \c FILESYSTEM-ACCESS-DENIED as a database file, an \c ATTACH or \c VACUUM \c INTO file and a temporary or
+      data directory, also through a symbolic link (see @ref sqlite3sandbox)
+      (<a href="https://github.com/qoretechnologies/module-sqlite3/issues/23">issue 23</a>)
     - the connection errors name a database path that is not valid in the default encoding with its invalid bytes
       escaped, so that their descriptions are valid
     - failed connection attempts now release the SQLite handle returned with an error;

@@ -73,12 +73,13 @@ DLLLOCAL void qore_sqlite3_pinned_vfs_done();
 */
 DLLLOCAL int qore_sqlite3_pin_database(Datasource* ds, const char* path, std::string& name, ExceptionSink* xsink);
 
-//! returns true if \a name is a reserved internal name of the module: a name with a component that is the name of
-//! the directory of QORE_SQLITE3_PINNED_PREFIX, or one that SQLite would open under it (through a link)
-/** The names under the prefix are the module's own: a name given by code (the database of a connection, a file to
-    ATTACH or VACUUM INTO, a temporary or data directory) that is reserved is refused before any sandbox check,
-    whatever the policy, as it could name the pinned directory of a connection, which no check of the name sees
-    (module-sqlite3#23); a name that cannot be checked (out of memory) is reported as reserved
+//! returns true if \a name is a reserved internal name of the module: an absolute name under
+//! QORE_SQLITE3_PINNED_PREFIX (also in its "//", "/./" and "/../" forms), or one that SQLite would open under it (its
+//! absolute path, with links followed)
+/** The names under the prefix are the module's own: a literal name given by code (the database of a connection, a
+    file to ATTACH or VACUUM INTO, a temporary or data directory) that is reserved is refused before any sandbox
+    check (module-sqlite3#23); a name that cannot be checked (out of memory) is reported as reserved.  A link replaced
+    after the check is not stopped by it: the token of a pinned database is (see sqlite3vfs.cc)
 */
 DLLLOCAL bool qore_sqlite3_is_reserved_name(const char* name);
 

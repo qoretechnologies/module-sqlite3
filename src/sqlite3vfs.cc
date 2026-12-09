@@ -118,11 +118,14 @@ std::string qore_sqlite3_msg_path(const char* path) {
     before it.  If the system calls cannot be replaced, or another component replaced one after the module, a
     connection that a sandbox restricts is refused: it is never opened by its path.
 
-    The names under the prefix are the module's own: a name that code gives (the database of a connection, a file to
-    ATTACH or VACUUM INTO, a temporary or data directory) with a component that is the name of the prefix is refused
-    before any sandbox check (qore_sqlite3_is_reserved_name()), and the token of a pinned database is 128 random bits
-    that only its connection has, so that a name that reaches the system calls in another way (through a link, for
-    example) cannot name the database of another connection either.
+    The names under the prefix are the module's own.  A literal name that code gives (the database of a connection, a
+    file to ATTACH or VACUUM INTO, a temporary or data directory) that is under the prefix, or that SQLite would open
+    under it (through a link), is refused before any sandbox check (qore_sqlite3_is_reserved_name()).  For code that a
+    sandbox restricts, every such name is literal (a URI and an ATTACH name that is not a literal are refused there);
+    code that no sandbox restricts can still give a name that the check does not see (a URI with escapes, a computed
+    or bound ATTACH name), which gains it nothing, as it can open any file that the process can.  The check cannot
+    stop a link that is replaced between the check and the open: what stops such a name from reaching the database of
+    another connection is its token, 128 random bits that only that connection has.
 
     The main database file of a pinned connection has no shared memory (WAL mode is not available): the WAL-index of
     the unix VFS belongs to the file (its inode), is shared by the connections of the process that have it open, and
@@ -705,19 +708,29 @@ bool qore_sqlite3_is_reserved_name(const char* name) {
     if (!name || !*name || !strcmp(name, ":memory:")) {
         return false;
     }
-    // a component that is the name of the prefix directory (without its leading '/'), in any form of the path
-    const char* reserved = pinned_prefix + 1;
-    size_t reserved_len = pinned_prefix_len - 1;
-    for (const char* p = name; ; ) {
-        const char* end = strchr(p, '/');
-        size_t len = end ? static_cast<size_t>(end - p) : strlen(p);
-        if (len == reserved_len && !strncmp(p, reserved, len)) {
-            return true;
-        }
-        if (!end) {
+    // an absolute name whose first component, after any empty, "." and ".." components (which name the root
+    // directory there), is the prefix directory: "//", "/./" and "/../" forms of the prefix; a directory of that name
+    // elsewhere is an ordinary directory; this also refuses such a name that cannot be made absolute below (one longer
+    // than the maximum path name, for example)
+    if (*name == '/') {
+        const char* reserved = pinned_prefix + 1;
+        size_t reserved_len = pinned_prefix_len - 1;
+        const char* p = name;
+        while (true) {
+            while (*p == '/') {
+                ++p;
+            }
+            const char* end = strchr(p, '/');
+            size_t len = end ? static_cast<size_t>(end - p) : strlen(p);
+            if ((len == 1 && p[0] == '.') || (len == 2 && p[0] == '.' && p[1] == '.')) {
+                p += len;
+                continue;
+            }
+            if (len == reserved_len && !strncmp(p, reserved, len)) {
+                return true;
+            }
             break;
         }
-        p = end + 1;
     }
     // the name that SQLite opens: the absolute path, with the links in it followed, which can reach the prefix
     // without naming it
