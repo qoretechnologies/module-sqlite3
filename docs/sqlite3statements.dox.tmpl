@@ -13,6 +13,11 @@
     |\c %d|Numeric substitution - the value is converted to a number and substituted directly into the SQL string.
     |\c %s|String substitution - the value is substituted directly into the SQL string. @warning Use with caution as this can lead to SQL injection if used with untrusted input. This is intended for table/column names that cannot be bound as parameters.
 
+    Placeholders are recognized only outside of quoted text and comments: string literals (\c '...'), quoted
+    identifiers (\c "...", \c `...` and \c [...]) and comments (\c -- to the end of the line and \c /* */) are
+    skipped, and a doubled quote character inside quoted text (ex: \c 'it''s') does not end it.  An unterminated
+    comment or quoted text runs to the end of the SQL.
+
     @par Example
     @code{.py}
 # Safe binding with %v

@@ -52,6 +52,10 @@
     - fixed integer truncation: now uses \c sqlite3_column_int64() instead of \c sqlite3_column_int()
       to properly handle 64-bit integers
     - fixed SQL parser quote handling: bind placeholders inside quoted strings are now correctly ignored
+    - fixed placeholder scanning: quoted identifiers (\c "...", \c `...` and \c [...]) and comments (\c -- and
+      \c /* */) are skipped like string literals, so text in them is never treated as a placeholder
+      (see @ref sqlite3statements)
+      (<a href="https://github.com/qoretechnologies/module-sqlite3/issues/22">issue 22</a>)
     - added proper error checking for \c sqlite3_step() return values: now distinguishes between
       \c SQLITE_DONE (success) and error conditions like \c SQLITE_BUSY or \c SQLITE_ERROR
     - added \c DBI_CAP_HAS_STATEMENT capability to properly advertise prepared statement support
