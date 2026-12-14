@@ -23,6 +23,8 @@ class Sqlite3PlaceholderScanningTest inherits QUnit::Test {
         addTestCase("EscapeTests", \escapeTests());
         addTestCase("UnterminatedTests", \unterminatedTests());
         addTestCase("NegativeTests", \negativeTests());
+        addTestCase("NativeMarkerTests", \nativeMarkerTests());
+        addTestCase("PreparedStatementTests", \preparedStatementTests());
 
         set_return_value(main());
         ds.rollback();
@@ -115,5 +117,27 @@ class Sqlite3PlaceholderScanningTest inherits QUnit::Test {
         on_exit ds.exec("drop table t22");
         ds.exec("insert into t22 (a, \"b%v\", `c%v`, [d%v]) values (%v, %v, %v, %v) -- %v", 1, 2, 3, 4);
         assertEq({"a": 1, "b%v": 2, "c%v": 3, "d%v": 4}, ds.selectRow("select * from t22"));
+    }
+
+    nativeMarkerTests() {
+        # SQLite's own parameter markers inside quoted identifiers and comments are text, and %v still binds
+        assertEq({"a?": 1, "b:name": 2, "r": 3},
+                 ds.selectRow("select 1 as \"a?\", 2 as [b:name], %v as r", 3));
+        assertEq({"a": 1, "r": 2},
+                 ds.selectRow("select 1 as a /* ? :name @p $p */, %v as r -- ? :name", 2));
+        assertEq({"a?:x": 1, "r": 2},
+                 ds.selectRow("select 1 as `a?:x`, %v as r", 2));
+    }
+
+    preparedStatementTests() {
+        # the scan is shared by prepared statements
+        SQLStatement stmt(ds);
+        stmt.prepare("select %v as r, 1 as [a%v] /* %v ? */ -- :name");
+        stmt.bind(7);
+        stmt.exec();
+        assertTrue(stmt.next());
+        assertEq({"r": 7, "a%v": 1}, stmt.fetchRow());
+        assertFalse(stmt.next());
+        stmt.close();
     }
 }
