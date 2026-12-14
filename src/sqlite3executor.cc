@@ -274,22 +274,40 @@ int QoreSqlite3ExecBase::parseForBind(QoreString& str, const QoreListNode* args,
     int nParams = 0;
 
     while (*p) {
-        // Track quoted strings to avoid processing % inside them
-        if ((*p) == '\'' || (*p) == '\"') {
-            if (!quote) {
-                // Starting a quoted string
-                quote = *p;
-            } else if (quote == *p) {
-                // Inside a quoted string and saw the same quote character
-                // Handle SQL-style escaped quotes by doubling (e.g., 'don''t')
-                if (p[1] == quote) {
-                    // Escaped quote: skip both and stay inside the quoted string
-                    p += 2;
-                    continue;
-                }
-                // Closing quote: leave quoted string
-                quote = '\0';
+        // Skip comments outside of quoted text; an unterminated comment runs to the end of the SQL
+        if (!quote && p[0] == '-' && p[1] == '-') {
+            p += 2;
+            while (*p && *p != '\n') {
+                ++p;
             }
+            continue;
+        }
+        if (!quote && p[0] == '/' && p[1] == '*') {
+            p += 2;
+            while (*p && !(p[0] == '*' && p[1] == '/')) {
+                ++p;
+            }
+            if (*p) {
+                p += 2;
+            }
+            continue;
+        }
+
+        // Track quoted text (string literals and quoted identifiers) to avoid processing % inside it
+        if (!quote && ((*p) == '\'' || (*p) == '\"' || (*p) == '`' || (*p) == '[')) {
+            // Starting quoted text; a '[' identifier ends with ']'
+            quote = (*p) == '[' ? ']' : *p;
+            ++p;
+            continue;
+        }
+        if (quote && (*p) == quote) {
+            // Handle SQL-style escaped quotes by doubling (e.g., 'don''t'); ']' has no escape form
+            if (quote != ']' && p[1] == quote) {
+                p += 2;
+                continue;
+            }
+            // Closing quote: leave quoted text
+            quote = '\0';
             ++p;
             continue;
         }

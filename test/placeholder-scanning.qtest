@@ -1,0 +1,119 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+
+%modern
+%requires QUnit
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%requires sqlite3
+
+%exec-class Sqlite3PlaceholderScanningTest
+
+#! Tests that the scan for placeholders skips quoted identifiers and comments (module-sqlite3#22)
+class Sqlite3PlaceholderScanningTest inherits QUnit::Test {
+    private {
+        Datasource ds;
+    }
+
+    constructor() : QUnit::Test("PlaceholderScanning", "1.0", \ARGV) {
+        ds = new Datasource("sqlite3", "", "", ":memory:");
+        ds.open();
+
+        addTestCase("QuotedIdentifierTests", \quotedIdentifierTests());
+        addTestCase("CommentTests", \commentTests());
+        addTestCase("EscapeTests", \escapeTests());
+        addTestCase("UnterminatedTests", \unterminatedTests());
+        addTestCase("NegativeTests", \negativeTests());
+
+        set_return_value(main());
+        ds.rollback();
+        ds.close();
+    }
+
+    quotedIdentifierTests() {
+        # each form of quoted identifier keeps its placeholder text and real placeholders around it still bind
+        assertEq({"a%vb": 1, "r": 2},
+                 ds.selectRow("select 1 as \"a%vb\", %v as r", 2));
+        assertEq({"a%vb": 1, "r": 2},
+                 ds.selectRow("select 1 as `a%vb`, %v as r", 2));
+        assertEq({"a%vb": 1, "r": 2},
+                 ds.selectRow("select 1 as [a%vb], %v as r", 2));
+        assertEq({"r": 3, "a%vb": 1},
+                 ds.selectRow("select %v as r, 1 as [a%vb]", 3));
+        assertEq({"x": 1, "y": 2, "z": 3},
+                 ds.selectRow("select %v as x, 1 + 1 as `y`, %v as z", 1, 3));
+        # a character that is not a valid placeholder is plain text inside quoted identifiers
+        assertEq({"a%qb": 1, "b%?": 2, "c%": 3},
+                 ds.selectRow("select 1 as \"a%qb\", 2 as `b%?`, 3 as [c%]"));
+        # a quote of another kind does not end the identifier
+        assertEq({"a'%v'b": 1, "r": 2},
+                 ds.selectRow("select 1 as [a'%v'b], %v as r", 2));
+        assertEq({"a]%v": 1, "r": 2},
+                 ds.selectRow("select 1 as \"a]%v\", %v as r", 2));
+    }
+
+    commentTests() {
+        assertEq({"a": 1, "b": 2},
+                 ds.selectRow("select 1 as a -- %v and %q\n, %v as b", 2));
+        assertEq({"a": 1, "b": 2},
+                 ds.selectRow("select 1 as a /* %v and %q */, %v as b", 2));
+        assertEq({"a": 1, "b": 2},
+                 ds.selectRow("select /* %v\n%v */ %v as a, %v as b -- %v", 1, 2));
+        # a quote character inside a comment does not start quoted text
+        assertEq({"a": 1, "b": 2},
+                 ds.selectRow("select %v as a -- it's\n, %v as b", 1, 2));
+        assertEq({"a": 1, "b": 2},
+                 ds.selectRow("select %v as a /* \" ` [ ' */, %v as b", 1, 2));
+        # comment markers inside quoted text are not comments
+        assertEq({"r": "a -- b", "s": 5},
+                 ds.selectRow("select %v as r, %v as s", "a -- b", 5));
+        assertEq({"a--": 1, "r": 2},
+                 ds.selectRow("select 1 as \"a--\", %v as r", 2));
+        assertEq({"a/*": 1, "r": 2},
+                 ds.selectRow("select 1 as [a/*], %v as r", 2));
+        assertEq({"a": "x -- y", "r": 2},
+                 ds.selectRow("select 'x -- y' as a, %v as r", 2));
+        # a single dash or slash is not a comment
+        assertEq({"a": 4, "b": 3},
+                 ds.selectRow("select 6 - 2 as a, 6 / %v as b", 2));
+    }
+
+    escapeTests() {
+        assertEq({"a\"%vb": 1, "r": 2},
+                 ds.selectRow("select 1 as \"a\"\"%vb\", %v as r", 2));
+        assertEq({"a`%vb": 1, "r": 2},
+                 ds.selectRow("select 1 as `a``%vb`, %v as r", 2));
+        assertEq({"a'%vb": 1, "r": 2},
+                 ds.selectRow("select 1 as \"a'%vb\", %v as r", 2));
+        assertEq({"r": "it's %v", "s": 2},
+                 ds.selectRow("select 'it''s %v' as r, %v as s", 2));
+        # the closing bracket has no escape form: the identifier ends at the first ']'
+        assertEq({"a": 1, "r": 2},
+                 ds.selectRow("select 1 as [a], %v as r", 2));
+    }
+
+    unterminatedTests() {
+        # an unterminated comment runs to the end of the SQL
+        assertEq({"a": 1}, ds.selectRow("select 1 as a -- %v %q"));
+        assertEq({"a": 1}, ds.selectRow("select 1 as a /* %v %q"));
+        assertEq({"a": 1}, ds.selectRow("select 1 as a /* %v */ -- %q"));
+        # an unterminated quoted identifier runs to the end of the SQL: SQLite reports it and nothing is bound
+        assertThrows("SQLITE3-SELECT", \ds.select(), ("select 1 as \"a %v", 1));
+        assertThrows("SQLITE3-SELECT", \ds.select(), ("select 1 as `a %v", 1));
+        assertThrows("SQLITE3-SELECT", \ds.select(), ("select 1 as [a %v", 1));
+    }
+
+    negativeTests() {
+        # a placeholder outside quoted text and comments is still checked
+        assertThrows("SQLITE3-PARSE-EXCEPTION", \ds.select(), ("select 1 as a, %q -- %v", 1));
+        assertThrows("SQLITE3-PARSE-EXCEPTION", \ds.select(), ("select 1 as \"a\", %q", 1));
+        assertThrows("SQLITE3-PARSE-EXCEPTION", \ds.select(), ("select [a%v] /* x */ %q", 1));
+        # a placeholder after a closed comment or identifier is bound as a value, not left as text
+        assertEq({"r": "v"}, ds.selectRow("select %v as r /* c */", "v"));
+        assertEq({"r": "v"}, ds.selectRow("select %v as r -- c", "v"));
+        # a value is bound only for a real placeholder: the table gets exactly the given values
+        ds.exec("create table t22 (a integer, \"b%v\" integer, `c%v` integer, [d%v] integer)");
+        on_exit ds.exec("drop table t22");
+        ds.exec("insert into t22 (a, \"b%v\", `c%v`, [d%v]) values (%v, %v, %v, %v) -- %v", 1, 2, 3, 4);
+        assertEq({"a": 1, "b%v": 2, "c%v": 3, "d%v": 4}, ds.selectRow("select * from t22"));
+    }
+}
