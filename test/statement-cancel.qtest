@@ -1,0 +1,184 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+
+%modern
+%requires QUnit
+%requires sqlite3
+
+%exec-class Sqlite3StatementCancelTest
+
+#! A statement that runs for a long time ends when its thread is cancelled or its sandbox interrupts it
+/** Each statement here runs for hours before it returns a row (a recursive query that counts to 10^11), so the
+    driver's checks between rows and before each statement never see the request: only the check that SQLite runs
+    while a statement runs ends it.  The request is a cancellation scope's deadline or a sandbox's wall time limit,
+    which pass while the statement runs, and the exception raised is the request's own (CancellationScope::isOwn()).
+*/
+class Sqlite3StatementCancelTest inherits QUnit::Test {
+    public {
+        #! counts to 10^11 before it returns its only row
+        const Runaway = "with recursive c(x) as (select 1 union all select x + 1 from c where x < 100000000000) "
+            "select count(*) as n from c";
+
+        #! the first row of this query comes after the count to 10^11
+        const RunawayRows = "with recursive c(x) as (select 1 union all select x + 1 from c where x < 100000000000) "
+            "select x from c where x = 100000000000";
+
+        #! the deadline of each request in ms
+        const Deadline = 200;
+
+        #! far longer than the deadline, far shorter than the statements
+        const Bound = 60s;
+    }
+
+    constructor() : Test("Sqlite3StatementCancelTest", "1.0") {
+        addTestCase("select", \select());
+        addTestCase("selectRows", \selectRows());
+        addTestCase("exec", \exec());
+        addTestCase("SQLStatement fetch", \statementFetch());
+        addTestCase("sandbox wall time limit", \sandboxTimeLimit());
+        addTestCase("sandbox CPU time limit", \sandboxCpuLimit());
+        addTestCase("Program interrupt", \programInterrupt());
+        addTestCase("the connection works after a cancellation", \afterCancel());
+        addTestCase("a fetch error is raised", \fetchError());
+        set_return_value(main());
+    }
+
+    static Datasource open() {
+        Datasource ds("sqlite3", "", "", ":memory:");
+        ds.open();
+        return ds;
+    }
+
+    #! runs the call under a cancellation scope with the deadline; checks that the scope's own request ended it
+    private checkScope(string label, code call) {
+        date start = now_us();
+        CancellationScope scope(Deadline, label);
+        on_exit scope.release();
+        try {
+            call();
+            fail(label + ": the statement ran to its end");
+        } catch (hash<ExceptionInfo> ex) {
+            assertEq("THREAD-CANCELLED", ex.err, sprintf("%s: %s: %s", label, ex.err, ex.desc));
+            assertTrue(scope.isOwn(ex), label + ": the scope's own exception");
+        }
+        assertLt(Bound, now_us() - start, label + ": ended by the deadline");
+    }
+
+    select() {
+        Datasource ds = open();
+        checkScope("select", sub () { ds.select(Runaway); });
+    }
+
+    selectRows() {
+        Datasource ds = open();
+        checkScope("selectRows", sub () { ds.selectRows(Runaway); });
+    }
+
+    exec() {
+        Datasource ds = open();
+        ds.exec("create table t (n integer)");
+        checkScope("exec", sub () { ds.exec("insert into t " + Runaway); });
+        # SQLite rolled the transaction back when it interrupted the insert: the rollback ends the Datasource's
+        ds.rollback();
+        assertFalse(ds.inTransaction(), "the transaction ended");
+        assertEq(0, ds.selectRow("select count(*) as n from t").n, "nothing inserted");
+    }
+
+    statementFetch() {
+        Datasource ds = open();
+        SQLStatement stmt(ds);
+        stmt.prepare(RunawayRows);
+        on_exit {
+            stmt.close();
+            ds.rollback();
+        }
+        checkScope("SQLStatement fetch", sub () { stmt.fetchRows(); });
+    }
+
+    #! returns a Program whose function run() runs the runaway statement on its own in-memory database
+    static Program sandboxed(SandboxManager sm) {
+        Program p(PO_NEW_STYLE | PO_STRICT_ARGS | PO_REQUIRE_TYPES);
+        p.loadModule("sqlite3");
+        p.parse(sprintf("auto sub run(*Queue opened) { Datasource ds('sqlite3', '', '', ':memory:'); ds.open(); "
+            "if (opened) { opened.push(True); } return ds.select(%y); }", Runaway), "sandboxed");
+%ifdef HAVE_SANDBOX_RAW_DATASOURCE_POLICY
+        # the sandboxed code opens its own in-memory database (qore#8320, qore#8455)
+        sm.setRawDatasourcePolicy(True);
+%endif
+        p.setSandboxManager(sm);
+        return p;
+    }
+
+    sandboxCpuLimit() {
+        SandboxManager sm();
+        sm.setCPUTimeLimit(Deadline);
+        Program p = sandboxed(sm);
+        date start = now_us();
+        try {
+            p.callFunction("run");
+            fail("the statement ran to its end");
+        } catch (hash<ExceptionInfo> ex) {
+            assertEq("SANDBOX-TIMEOUT", ex.err, ex.desc);
+            assertRegex("CPU", ex.desc);
+        }
+        assertLt(Bound, now_us() - start, "ended by the CPU time limit");
+    }
+
+    programInterrupt() {
+        SandboxManager sm();
+        Program p = sandboxed(sm);
+        Queue opened();
+        Queue result();
+        background sub () {
+            try {
+                p.callFunction("run", opened);
+                result.push("the statement ran to its end");
+            } catch (hash<ExceptionInfo> ex) {
+                result.push(ex.err);
+            }
+        }();
+        # the database is open, and the statement starts at once: the interrupt ends it while it runs, or, made
+        # before it starts, at its first check, as the request stays pending until a cancellation point delivers it
+        opened.get();
+        sm.requestInterrupt();
+        assertEq("PROGRAM-INTERRUPTED", result.get(Bound.durationMilliseconds()));
+    }
+
+    sandboxTimeLimit() {
+        SandboxManager sm();
+        sm.setWallTimeLimit(Deadline);
+        Program p = sandboxed(sm);
+        date start = now_us();
+        assertThrows("SANDBOX-TIMEOUT", \p.callFunction(), "run");
+        assertLt(Bound, now_us() - start, "ended by the time limit");
+    }
+
+    afterCancel() {
+        Datasource ds = open();
+        ds.exec("create table t (n integer)");
+        ds.exec("insert into t values (1)");
+        ds.commit();
+        checkScope("after", sub () { ds.select(Runaway); });
+        # the request ended with the scope: the next statements run, and a rollback completes
+        ds.exec("insert into t values (2)");
+        ds.rollback();
+        assertEq(1, ds.selectRow("select count(*) as n from t").n);
+        assertEq(5050, ds.selectRow("with recursive c(x) as (select 1 union all select x + 1 from c where x < 100) "
+            "select sum(x) as s from c").s, "a statement of many instructions runs to its end");
+    }
+
+    fetchError() {
+        Datasource ds = open();
+        # abs() of the smallest integer fails at the fifth row
+        string sql = "with recursive c(x) as (select 1 union all select x + 1 from c where x < 10) "
+            "select case when x = 5 then abs(-9223372036854775807 - 1) else x end as v from c";
+        SQLStatement stmt(ds);
+        stmt.prepare(sql);
+        on_exit {
+            stmt.close();
+            ds.rollback();
+        }
+        assertThrows("SQLITE3-STATEMENT-FETCH-ERROR", "integer overflow", \stmt.fetchRows());
+        assertThrows("SQLITE3-SELECT-ROWS", "integer overflow", \ds.selectRows(), sql);
+    }
+}

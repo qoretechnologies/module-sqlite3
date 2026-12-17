@@ -4,6 +4,16 @@
 
     @tableofcontents
 
+    @section sqlite_1_3_0 sqlite3 Driver Version 1.3.0
+
+    - a statement that runs for a long time ends at a cancellation of its thread, at the time limit or the interrupt
+      of the sandbox of its %Program and at the deadline of a cancellation scope, with the exception of the request,
+      also before it returns a row (see @ref sqlite3cancel)
+    - a rollback after SQLite ended the transaction itself (after an interrupted statement, or one that failed with
+      a full disk, an I/O error, a busy database or no memory) succeeds, so that the datasource ends its transaction
+    - an error that a statement raises while its rows are fetched with an \c SQLStatement is raised as
+      \c SQLITE3-STATEMENT-FETCH-ERROR; the fetch returned the rows before the error as if they were all the rows
+
     @section sqlite_1_2_1 sqlite3 Driver Version 1.2.1
 
     - the driver declares that none of its options chooses the connection target, so code in a sandbox that only

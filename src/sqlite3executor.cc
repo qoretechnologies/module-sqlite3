@@ -487,6 +487,10 @@ static void raise_sqlite3_error(ExceptionSink* xsink, const char* err, sqlite3* 
     if (qore_sqlite3_take_auth_error(db, xsink)) {
         return;
     }
+    // a statement interrupted by a cancellation, a sandbox limit or a Program interrupt
+    if (qore_sqlite3_take_interrupt(db, xsink)) {
+        return;
+    }
     ReferenceHolder<QoreHashNode> arg(new QoreHashNode(autoTypeInfo), xsink);
     arg->setKeyValue("code", sqlite3_errcode(db), xsink);
     arg->setKeyValue("extended_code", sqlite3_extended_errcode(db), xsink);
@@ -763,7 +767,8 @@ int QoreSqlite3PreparedStatement::prepare(const QoreString& sql, const QoreListN
     const char* tail = nullptr;
     int rc = sqlite3_prepare_v2(conn->handler(), this->sql->c_str(), -1, &stmt, &tail);
     if (rc != SQLITE_OK) {
-        if (!qore_sqlite3_take_auth_error(conn->handler(), xsink)) {
+        if (!qore_sqlite3_take_auth_error(conn->handler(), xsink)
+            && !qore_sqlite3_take_interrupt(conn->handler(), xsink)) {
             xsink->raiseException("SQLITE3-PREPARE-ERROR", "%s", sqlite3_errmsg(conn->handler()));
         }
         return -1;
@@ -855,8 +860,13 @@ bool QoreSqlite3PreparedStatement::next(ExceptionSink* xsink) {
         return false;
     }
 
-    if (sqlite3_step(stmt) != SQLITE_ROW) {
+    int rc = sqlite3_step(stmt);
+    if (rc != SQLITE_ROW) {
         sql_active = false;
+        // an error is not the end of the results
+        if (rc != SQLITE_DONE && xsink) {
+            raise_sqlite3_error(xsink, "SQLITE3-STATEMENT-FETCH-ERROR", conn->handler());
+        }
         return false;
     }
     if (row_count == -1) {
