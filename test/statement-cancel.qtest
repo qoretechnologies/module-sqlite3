@@ -77,6 +77,8 @@ class Sqlite3StatementCancelTest inherits QUnit::Test {
     exec() {
         Datasource ds = open();
         ds.exec("create table t (n integer)");
+        # SQLite rolls back the whole transaction of an interrupted statement: the table is committed before
+        ds.commit();
         checkScope("exec", sub () { ds.exec("insert into t " + Runaway); });
         # SQLite rolled the transaction back when it interrupted the insert: the rollback ends the Datasource's
         ds.rollback();
