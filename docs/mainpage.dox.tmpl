@@ -38,6 +38,16 @@ Datasource ds("sqlite3:@/tmp/my-file.sqlite(utf8)");
 
     Like all Qore components, the \c sqlite3 driver is thread-safe.
 
+    @subsection sqlite3cancel Cancellation
+
+    A statement ends at a cancellation request of its thread: a cancellation with \c cancel_thread(), the deadline of
+    a \c CancellationScope, the wall or CPU time limit of the sandbox of its %Program (\c SANDBOX-TIMEOUT) or an
+    interrupt of the %Program.  SQLite checks for one every 1000 instructions of the statement's program, also
+    before the statement returns its first row, and the driver raises the exception of the request, as the other
+    cancellation points of %Qore do; the driver also checks before each statement and between rows.  SQLite ends the
+    transaction of an interrupted statement; a rollback then succeeds.  \c BEGIN, \c COMMIT and \c ROLLBACK run
+    too few instructions to reach a check and are never interrupted.
+
     @subsection sqlite3sandbox Sandboxing
 
     The database file of a connection is checked against the filesystem policy of a sandbox (for reading, writing and

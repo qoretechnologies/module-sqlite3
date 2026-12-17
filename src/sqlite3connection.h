@@ -28,6 +28,20 @@
 
 #include <string>
 
+//! Installs the cancellation check of the statements that run on a connection
+/** SQLite calls the check every few thousand instructions of a running statement, also while it compiles one and
+    before a statement returns its first row, so that a statement that runs for a long time without returning a row
+    ends when its thread is cancelled, its sandbox's time limit passes or its Program is interrupted; the statement
+    then fails with \c SQLITE_INTERRUPT, and the driver raises the pending exception
+    (qore_sqlite3_take_interrupt())
+*/
+DLLLOCAL void qore_sqlite3_set_progress_check(sqlite3* db);
+
+//! Raises the pending cancellation exception if the last error of \a db is a statement that the check interrupted
+/** @return -1 if an exception was raised, else 0
+*/
+DLLLOCAL int qore_sqlite3_take_interrupt(sqlite3* db, ExceptionSink* xsink);
+
 /*! \brief A Qore ready wrapper for Sqlite3 API.
     There is only one instance of this class in this module.
     All select/exec depending stuff is located in QoreSqlite3Executor,

@@ -24,6 +24,45 @@
 #include "sqlite3vfs.h"
 
 
+//! The instructions of the SQLite virtual machine between two cancellation checks of a running statement
+/** A check costs one atomic load when nothing is pending, which is small next to the instructions between two checks.
+    The check runs after this many instructions of one statement, so BEGIN, COMMIT and ROLLBACK, which run a few
+    instructions each, are never interrupted: a rollback, which is cleanup that must complete, also runs to its end on
+    a cancelled thread
+*/
+static constexpr int QORE_SQLITE3_PROGRESS_INSTRUCTIONS = 1000;
+
+//! Interrupts a running statement when its thread is cancelled, its sandbox's time limit passes or its Program is
+//! interrupted
+/** The check raises nothing here: none of these requests is cleared by a check (an external cancellation request
+    stays pending until the thread clears it, the others until the thread leaves the call or the scope), so the driver
+    raises the same exception with qore_check_cancel() when the statement returns \c SQLITE_INTERRUPT
+    (qore_sqlite3_take_interrupt()).  No C++ exception may leave this function, which SQLite calls.
+*/
+static int qore_sqlite3_progress(void*) {
+    try {
+        ExceptionSink xsink;
+        if (qore_check_cancel(&xsink, "running an SQLite statement")) {
+            xsink.clear();
+            return 1;
+        }
+    } catch (...) {
+        // the statement continues; the next check or the driver's own checks report the request
+    }
+    return 0;
+}
+
+void qore_sqlite3_set_progress_check(sqlite3* db) {
+    sqlite3_progress_handler(db, QORE_SQLITE3_PROGRESS_INSTRUCTIONS, qore_sqlite3_progress, nullptr);
+}
+
+int qore_sqlite3_take_interrupt(sqlite3* db, ExceptionSink* xsink) {
+    if (sqlite3_errcode(db) != SQLITE_INTERRUPT) {
+        return 0;
+    }
+    return qore_check_cancel(xsink, "running an SQLite statement") ? -1 : 0;
+}
+
 QoreSqlite3Connection::QoreSqlite3Connection(sqlite3* handler, const QoreEncoding* enc)
         : m_handler(handler), enc(enc) {
 }
@@ -54,6 +93,12 @@ bool QoreSqlite3Connection::commit(ExceptionSink* xsink) {
 }
 
 bool QoreSqlite3Connection::rollback(ExceptionSink* xsink) {
+    // SQLite rolls a transaction back itself when a statement in it is interrupted or fails with SQLITE_FULL,
+    // SQLITE_IOERR, SQLITE_BUSY or SQLITE_NOMEM: then there is nothing to roll back, and the rollback succeeds, so
+    // that the Datasource ends its transaction
+    if (sqlite3_get_autocommit(m_handler)) {
+        return true;
+    }
     char * zErrMsg = 0;
 
     int rc = sqlite3_exec(m_handler, "ROLLBACK;", NULL, 0, &zErrMsg);

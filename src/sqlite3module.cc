@@ -302,6 +302,9 @@ static sqlite3* qore_sqlite3_init(Datasource* ds, ExceptionSink* xsink, std::str
         return nullptr;
     }
 
+    // statements that run for a long time end when their thread is cancelled or their sandbox interrupts them
+    qore_sqlite3_set_progress_check(db);
+
     if (qore_sqlite3_register_functions(db, xsink)) {
         return nullptr;
     }
