@@ -806,11 +806,13 @@ int QoreSqlite3PreparedStatement::bind(const QoreListNode& l, ExceptionSink* xsi
     return 0;
 }
 
-int QoreSqlite3PreparedStatement::exec(ExceptionSink* xsink) {
+int QoreSqlite3PreparedStatement::exec(bool autocommit, ExceptionSink* xsink) {
     assert(sql);
     assert(stmt);
     assert(!sql_active);
-    if (!conn->begin(xsink)) {
+    // Older cores leave the implicit BEGIN to the driver. begin() checks SQLite's transaction state
+    // and does nothing if the core or the caller already started the transaction.
+    if (!autocommit && !conn->begin(xsink)) {
         return -1;
     }
     int rc = sqlite3_reset(stmt);

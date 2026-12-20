@@ -11,7 +11,7 @@
 %bcond_without tests
 %bcond_without docs
 Name: qore-sqlite3-module
-Version: 1.3.0
+Version: 1.4.0
 Release: 1%{?dist}
 Summary: SQLite database driver for Qore
 License: MIT
@@ -84,6 +84,9 @@ hardlink -t -O %{buildroot}%{_docdir}/%{name}-doc
 %doc %{_docdir}/%{name}-doc/
 %endif
 %changelog
+* Sun Dec 20 2026 Qore Technologies - 1.4.0-1
+- Honor datasource autocommit for prepared statements
+
 * Thu Dec 17 2026 David Nichols <david@qore.org> - 1.3.0-1
 - updated to version 1.3.0
 

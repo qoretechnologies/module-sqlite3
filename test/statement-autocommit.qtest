@@ -1,0 +1,83 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# test-platform: macos - SQLite transaction visibility across file connections
+
+%modern
+%requires QUnit
+%requires FsUtil
+%requires sqlite3
+
+%exec-class Sqlite3StatementAutocommitTest
+
+class Sqlite3StatementAutocommitTest inherits QUnit::Test {
+    constructor() : Test("Sqlite3StatementAutocommit", "1.0", \ARGV) {
+        addTestCase("autocommit publishes each statement immediately", \autocommitTest());
+        addTestCase("implicit transaction rolls back a statement", \rollbackTest());
+        addTestCase("explicit transaction rolls back a statement", \explicitTest());
+        addTestCase("a columnar read leaves autocommit enabled", \columnarTest());
+        set_return_value(main());
+    }
+
+    private Datasource writer(string db) {
+        Datasource ds("sqlite3", "", "", db);
+        ds.open();
+        ds.execRaw("create table items (id integer)");
+        ds.commit();
+        return ds;
+    }
+
+    private int committedRows(string db) {
+        Datasource reader("sqlite3", "", "", db);
+        on_exit reader.rollback();
+        return reader.selectRow("select count(*) as n from items").n;
+    }
+
+    autocommitTest() {
+        TmpDir tmp();
+        string db = tmp.path + "/test.db";
+        Datasource ds = writer(db);
+        ds.setAutoCommit(True);
+        # Release the core statement lock after checking visibility from another connection.
+        on_exit ds.rollback();
+        SQLStatement stmt(ds);
+        stmt.prepare("insert into items values (1)");
+        stmt.exec();
+        assertEq(1, committedRows(db));
+        stmt.exec();
+        assertEq(2, committedRows(db));
+    }
+
+    columnarTest() {
+        TmpDir tmp();
+        string db = tmp.path + "/test.db";
+        Datasource ds = writer(db);
+        ds.setAutoCommit(True);
+        ds.selectColumnar("select id from items");
+        ds.execRaw("insert into items values (1)");
+        assertEq(1, committedRows(db));
+    }
+
+    rollbackTest() {
+        checkRollback(False);
+    }
+
+    explicitTest() {
+        checkRollback(True);
+    }
+
+    private checkRollback(bool explicit_tx) {
+        TmpDir tmp();
+        string db = tmp.path + "/test.db";
+        Datasource ds = writer(db);
+        if (explicit_tx) {
+            ds.beginTransaction();
+        }
+        SQLStatement stmt(ds);
+        stmt.prepare("insert into items values (1)");
+        stmt.exec();
+        assertEq(1, ds.selectRow("select count(*) as n from items").n);
+        assertEq(0, committedRows(db));
+        ds.rollback();
+        assertEq(0, committedRows(db));
+    }
+}
