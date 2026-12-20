@@ -4,6 +4,13 @@
 
     @tableofcontents
 
+    @section sqlite3_statement_transactions Prepared Statements and Transactions
+
+    With autocommit enabled on the datasource, \c SQLStatement::exec() leaves transaction management to SQLite.
+    A completed insert is visible to other connections without a call to \c commit(). With autocommit disabled,
+    the statement joins the current transaction or starts one, so \c rollback() can undo the insert.
+    With autocommit enabled, \c Datasource::selectColumnar() also leaves no driver-started transaction open.
+
     @section sqlite3_binding_placeholders Bind Placeholders
 
     The sqlite3 driver supports the following bind placeholder formats in SQL strings:

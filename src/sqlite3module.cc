@@ -374,7 +374,7 @@ static QoreColumnarResult* qore_sqlite3_select_columnar(Datasource* ds, const Qo
     if (args && stmt.bind(*args, xsink)) {
         return nullptr;
     }
-    if (stmt.exec(xsink)) {
+    if (stmt.exec(ds->getAutoCommit(), xsink)) {
         return nullptr;
     }
 
@@ -500,7 +500,7 @@ static int qore_sqlite3_stmt_bind_values(SQLStatement* stmt, const QoreListNode&
 static int qore_sqlite3_stmt_exec(SQLStatement* stmt, ExceptionSink* xsink) {
     QoreSqlite3PreparedStatement* bg = (QoreSqlite3PreparedStatement*)stmt->getPrivateData();
     assert(bg);
-    return bg->exec(xsink);
+    return bg->exec(stmt->getDatasource()->getAutoCommit(), xsink);
 }
 
 static int qore_sqlite3_stmt_define(SQLStatement* stmt, ExceptionSink* xsink) {

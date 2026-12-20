@@ -181,7 +181,7 @@ public:
     // returns 0 for OK, -1 for error
     DLLLOCAL int prepare(const QoreString& sql, const QoreListNode* args, bool n_parse, ExceptionSink* xsink);
     DLLLOCAL int bind(const QoreListNode& l, ExceptionSink* xsink);
-    DLLLOCAL int exec(ExceptionSink* xsink);
+    DLLLOCAL int exec(bool autocommit, ExceptionSink* xsink);
     DLLLOCAL QoreHashNode* fetchRow(ExceptionSink* xsink);
     DLLLOCAL QoreListNode* fetchRows(int rows, ExceptionSink* xsink);
     DLLLOCAL QoreHashNode* fetchColumns(int rows, ExceptionSink* xsink);

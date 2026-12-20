@@ -4,6 +4,12 @@
 
     @tableofcontents
 
+    @section sqlite_1_4_0 sqlite3 Driver Version 1.4.0
+
+    - @ref sqlite3_statement_transactions "Prepared statements" and \c selectColumnar() now honor the datasource's
+      autocommit setting
+      (<a href="https://github.com/qoretechnologies/qore/issues/9597">issue 9597</a>)
+
     @section sqlite_1_3_0 sqlite3 Driver Version 1.3.0
 
     - a statement that runs for a long time ends at a cancellation of its thread, at the time limit or the interrupt
