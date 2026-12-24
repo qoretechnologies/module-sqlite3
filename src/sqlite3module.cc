@@ -632,6 +632,9 @@ static void qore_sqlite3_module_init(QoreModuleInitContext& ctx, ExceptionSink& 
         // counts as code that chose the connection in the sandbox checks of the Qore library (qore#8346)
         | DBI_CAP_DESTINATION_OPTIONS
 #endif
+#ifdef DBI_CAP_SERVER_AUTOCOMMIT
+        | DBI_CAP_SERVER_AUTOCOMMIT
+#endif
         | DBI_CAP_TRANSACTION_MANAGEMENT
         | DBI_CAP_BIND_BY_VALUE
         | DBI_CAP_HAS_EXECRAW
