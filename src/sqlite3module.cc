@@ -610,6 +610,8 @@ static void qore_sqlite3_module_init(QoreModuleInitContext& ctx, ExceptionSink& 
     methods.add(QDBI_METHOD_STMT_BIND_PLACEHOLDERS, qore_sqlite3_stmt_bind_placeholders);
     methods.add(QDBI_METHOD_STMT_BIND_VALUES,       qore_sqlite3_stmt_bind_values);
     methods.add(QDBI_METHOD_STMT_EXEC,              qore_sqlite3_stmt_exec);
+    // sqlite3_prepare_v2() already makes column metadata available without sqlite3_step().
+    methods.add(QDBI_METHOD_STMT_EXEC_DESCRIBE, qore_sqlite3_stmt_define);
     methods.add(QDBI_METHOD_STMT_DEFINE,            qore_sqlite3_stmt_define);
     methods.add(QDBI_METHOD_STMT_FETCH_ROW,         qore_sqlite3_stmt_fetch_row);
     methods.add(QDBI_METHOD_STMT_FETCH_ROWS,        qore_sqlite3_stmt_fetch_rows);

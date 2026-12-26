@@ -1,0 +1,53 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# test-platform: macos - SQLite prepared statement metadata and binding
+%modern
+%requires QUnit
+%exec-class PreparedDescriptionTest
+
+class PreparedDescriptionTest inherits QUnit::Test {
+    constructor() : QUnit::Test("PreparedDescriptionTest", "1.0", \ARGV) {
+        addTestCase("describe reads metadata without executing SQL", \describeTest());
+        set_return_value(main());
+    }
+
+    describeTest() {
+        Datasource ds("sqlite3", "", "", ":memory:");
+        on_exit ds.rollback();
+        ds.exec("create temporary table c1_describe_test (id integer, txt text, amount numeric(10,2), "
+            "fraction real, data blob, flag boolean, day date)");
+        SQLStatement stmt(ds);
+        stmt.prepare("insert into c1_describe_test (id) values (%v)", 42);
+        assertEq({}, stmt.describe());
+        assertEq({}, stmt.describe());
+        assertEq(0, ds.selectRow("select count(*) as n from c1_describe_test").n);
+        stmt.exec();
+        assertEq(1, ds.selectRow("select count(*) as n from c1_describe_test").n);
+
+        stmt.prepare("select * from c1_describe_test where id = %v");
+        hash<auto> meta = stmt.describe();
+        assertEq(meta, stmt.describe());
+        assertEq(("amount", "data", "day", "flag", "fraction", "id", "txt"), sort(keys meta));
+        assertEq(NT_INT, meta.id.type);
+        assertEq(NT_STRING, meta.txt.type);
+        assertEq(NT_BINARY, meta.data.type);
+        assertEq(NT_FLOAT, meta.fraction.type);
+        stmt.bind(42);
+        stmt.exec();
+        assertEq(meta, stmt.describe());
+        assertEq(42, stmt.fetchRows(-1)[0].id);
+
+        stmt.prepareRaw("select id from c1_describe_test");
+        assertEq(("id",), keys stmt.describe());
+        stmt.exec();
+        assertEq(42, stmt.fetchRows(-1)[0].id);
+        bool failed = False;
+        try {
+            stmt.prepare("select missing_column from c1_describe_test");
+            stmt.describe();
+        } catch (hash<ExceptionInfo> ex) {
+            failed = True;
+        }
+        assertTrue(failed);
+    }
+}
