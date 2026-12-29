@@ -1,0 +1,296 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+
+%modern
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%requires QUnit
+%requires Util
+%requires sqlite3
+
+%exec-class Sqlite3ResponseSizeTest
+
+class Sqlite3ResponseSizeTest inherits QUnit::Test {
+    constructor() : QUnit::Test("Sqlite3ResponseSizeTest", "1.0", \ARGV) {
+        addTestCase("option registration and validation", \testOptionValidation());
+        addTestCase("max_response_size boundary on TEXT, BLOB, INT, columnar, and SQLStatement", \testResponseSizeBoundary());
+        addTestCase("connection and open transaction stay intact after RESPONSE-SIZE-ERROR", \testTransactionPreserved());
+        addTestCase("SQLStatement open during ds.rollback/commit/close and DatasourcePool (no deadlock)",
+            \testSqlStatementOpenDuringDatasourceLifecycle());
+        set_return_value(main());
+    }
+
+    testOptionValidation() {
+        hash<auto> opts = dbi_get_driver_options("sqlite3");
+        assertTrue(opts.hasKey("max_response_size"), "max_response_size option is registered");
+        assertFalse(opts.max_response_size.sensitive, "max_response_size is not sensitive");
+        assertFalse(boolean(opts.max_response_size.destination), "max_response_size is not a destination option");
+
+        Datasource ds("sqlite3:@:memory:");
+        on_exit ds.close();
+        ds.open();
+        assertEq(0, ds.getOption("max_response_size"), "default max_response_size is 0");
+        ds.setOption("max_response_size", 4096);
+        assertEq(4096, ds.getOption("max_response_size"), "set/get positive max_response_size");
+        ds.setOption("max_response_size", "8192");
+        assertEq(8192, ds.getOption("max_response_size"), "set/get integer string max_response_size");
+        ds.setOption("max_response_size", 0);
+        assertEq(0, ds.getOption("max_response_size"), "reset max_response_size to 0");
+        assertThrows("DBI:SQLITE3:OPTION-ERROR", sub () {
+            ds.setOption("max_response_size", -1);
+        }, NOTHING, "negative max_response_size raises DBI:SQLITE3:OPTION-ERROR");
+        assertThrows("DBI:SQLITE3:OPTION-ERROR", sub () {
+            ds.setOption("max_response_size", "abc");
+        }, NOTHING, "non-integer string 'abc' raises DBI:SQLITE3:OPTION-ERROR");
+        assertThrows("DBI:SQLITE3:OPTION-ERROR", sub () {
+            ds.setOption("max_response_size", "10M");
+        }, NOTHING, "suffixed string '10M' raises DBI:SQLITE3:OPTION-ERROR");
+        assertThrows("DBI:SQLITE3:OPTION-ERROR", sub () {
+            ds.setOption("max_response_size", "");
+        }, NOTHING, "empty string raises DBI:SQLITE3:OPTION-ERROR");
+        assertThrows("DBI:SQLITE3:OPTION-ERROR", sub () {
+            ds.setOption("max_response_size", "-5");
+        }, NOTHING, "negative string raises DBI:SQLITE3:OPTION-ERROR");
+        assertThrows("DBI:SQLITE3:OPTION-ERROR", sub () {
+            ds.setOption("max_response_size", 1.5);
+        }, NOTHING, "float value raises DBI:SQLITE3:OPTION-ERROR");
+        assertThrows("DBI:SQLITE3:OPTION-ERROR", sub () {
+            ds.setOption("max_response_size", True);
+        }, NOTHING, "boolean value raises DBI:SQLITE3:OPTION-ERROR");
+    }
+
+    testResponseSizeBoundary() {
+        Datasource ds("sqlite3:@:memory:");
+        on_exit {
+            try { ds.rollback(); } catch () {}
+            ds.close();
+        }
+        ds.open();
+
+        ds.exec("CREATE TABLE t_resp (id INTEGER PRIMARY KEY, s TEXT, b BLOB)");
+        string s100 = strmul("a", 100);
+        binary b100k = binary(strmul("B", 100 * 1024));
+        for (int i = 1; i <= 5; ++i) {
+            ds.exec("INSERT INTO t_resp (id, s, b) VALUES (%v, %v, %v)",
+                i, s100, i == 1 ? b100k : (i == 2 ? binary() : binary("small")));
+        }
+        ds.commit();
+
+        # Empty BLOB round-trips safely (Commit 1)
+        *hash<auto> empty_b = ds.selectRow("SELECT b FROM t_resp WHERE id = 2");
+        assertEq(binary(), empty_b.b, "empty BLOB round-trips cleanly");
+
+        # TEXT: 100 bytes + 8 bytes cell overhead = 108 bytes per row; 5 rows = 540 bytes
+        ds.setOption("max_response_size", 540);
+        hash<auto> r_ok = ds.select("SELECT s FROM t_resp ORDER BY id");
+        assertEq(5, r_ok.s.size(), "select() at exact boundary (540 bytes) succeeds");
+
+        list<auto> rh_ok = ds.selectRows("SELECT s FROM t_resp ORDER BY id");
+        assertEq(5, rh_ok.size(), "selectRows() at exact boundary (540 bytes) succeeds");
+
+        hash<auto> raw_ok = ds.execRaw("SELECT s FROM t_resp ORDER BY id");
+        assertEq(5, raw_ok.s.size(), "execRaw() at exact boundary (540 bytes) succeeds");
+
+        ds.setOption("max_response_size", 539);
+        assertThrows("DBI:SQLITE3:RESPONSE-SIZE-ERROR", "max_response_size.*539", sub () {
+            ds.select("SELECT s FROM t_resp ORDER BY id");
+        }, NOTHING, "select() 1 byte over limit raises DBI:SQLITE3:RESPONSE-SIZE-ERROR");
+
+        assertThrows("DBI:SQLITE3:RESPONSE-SIZE-ERROR", "max_response_size.*539", sub () {
+            ds.selectRows("SELECT s FROM t_resp ORDER BY id");
+        }, NOTHING, "selectRows() 1 byte over limit raises DBI:SQLITE3:RESPONSE-SIZE-ERROR");
+
+        assertThrows("DBI:SQLITE3:RESPONSE-SIZE-ERROR", "max_response_size.*539", sub () {
+            ds.execRaw("SELECT s FROM t_resp ORDER BY id");
+        }, NOTHING, "execRaw() 1 byte over limit raises DBI:SQLITE3:RESPONSE-SIZE-ERROR");
+
+        # BLOB: 100 KiB + 8 = 102408 exact passes, 102407 fails before malloc
+        ds.setOption("max_response_size", 100 * 1024 + 8);
+        *hash<auto> b_ok = ds.selectRow("SELECT b FROM t_resp WHERE id = 1");
+        assertEq(b100k, b_ok.b, "100 KiB BLOB at exact boundary succeeds");
+
+        ds.setOption("max_response_size", 100 * 1024 + 7);
+        assertThrows("DBI:SQLITE3:RESPONSE-SIZE-ERROR", "max_response_size", sub () {
+            ds.selectRow("SELECT b FROM t_resp WHERE id = 1");
+        }, NOTHING, "100 KiB BLOB 1 byte over limit rejected");
+
+        # selectColumnar(): 5 rows x (8 bytes int64 + 8 bytes cell overhead) = 80 bytes exact passes, 79 fails
+        ds.setOption("max_response_size", 80);
+        auto col_ok = ds.selectColumnar("SELECT id FROM t_resp ORDER BY id");
+        assertEq(5, col_ok.numRows(), "selectColumnar() at exact boundary (80 bytes) succeeds");
+
+        ds.setOption("max_response_size", 79);
+        assertThrows("DBI:SQLITE3:RESPONSE-SIZE-ERROR", "max_response_size.*79", sub () {
+            ds.selectColumnar("SELECT id FROM t_resp ORDER BY id");
+        }, NOTHING, "selectColumnar() 1 byte over limit raises DBI:SQLITE3:RESPONSE-SIZE-ERROR");
+
+        # SQLStatement cumulative limit + re-execution reset
+        ds.setOption("max_response_size", 250);
+        SQLStatement stmt(ds);
+        stmt.prepare("SELECT s FROM t_resp ORDER BY id");
+        stmt.exec();
+        assertThrows("DBI:SQLITE3:RESPONSE-SIZE-ERROR", "max_response_size.*250", sub () {
+            stmt.fetchRows(-1);
+        }, NOTHING, "SQLStatement fetchRows() enforces max_response_size");
+        stmt.close();
+
+        ds.setOption("max_response_size", 150);
+        SQLStatement stmt2(ds);
+        stmt2.prepare("SELECT s FROM t_resp WHERE id = 1");
+        stmt2.exec();
+        assertEq(1, stmt2.fetchRows(-1).size(), "first SQLStatement execution succeeds within 150 bytes");
+        stmt2.exec();
+        assertEq(1, stmt2.fetchRows(-1).size(), "second SQLStatement execution resets response_bytes and succeeds");
+        stmt2.close();
+
+        # Lowering max_response_size on an open SQLStatement below already-fetched bytes must not underflow
+        ds.setOption("max_response_size", 500);
+        SQLStatement stmt3(ds);
+        stmt3.prepare("SELECT s FROM t_resp ORDER BY id");
+        stmt3.exec();
+        assertEq(2, stmt3.fetchRows(2).size(), "fetch 2 rows (216 bytes) within 500-byte limit");
+        ds.setOption("max_response_size", 100);
+        assertThrows("DBI:SQLITE3:RESPONSE-SIZE-ERROR", "max_response_size.*100", sub () {
+            stmt3.fetchRows(1);
+        }, NOTHING, "lowering max_response_size below already-fetched bytes refuses next row without underflow");
+        stmt3.close();
+    }
+
+    testTransactionPreserved() {
+        Datasource ds("sqlite3:@:memory:");
+        on_exit ds.close();
+        ds.open();
+        ds.exec("CREATE TABLE t_tx (id INTEGER PRIMARY KEY, s TEXT)");
+        ds.commit();
+
+        ds.exec("INSERT INTO t_tx (id, s) VALUES (%v, %v)", 1, strmul("x", 100));
+        ds.setOption("max_response_size", 50);
+        assertThrows("DBI:SQLITE3:RESPONSE-SIZE-ERROR", sub () {
+            ds.select("SELECT s FROM t_tx");
+        }, NOTHING, "oversized select inside transaction raises DBI:SQLITE3:RESPONSE-SIZE-ERROR");
+        assertTrue(ds.inTransaction(), "open transaction stays active after RESPONSE-SIZE-ERROR");
+        ds.setOption("max_response_size", 0);
+        assertEq(1, ds.selectRow("SELECT id FROM t_tx WHERE id = 1").id,
+            "uncommitted row stays visible after RESPONSE-SIZE-ERROR");
+        ds.rollback();
+    }
+
+    testSqlStatementOpenDuringDatasourceLifecycle() {
+        string dbpath = sprintf("%s/sqlite3_life_%d.db", tmp_location(), getpid());
+        on_exit {
+            unlink(dbpath);
+            unlink(dbpath + "-journal");
+        }
+        string connstr = "sqlite3:@" + dbpath;
+
+        {
+            Datasource setup_ds(connstr);
+            on_exit setup_ds.close();
+            setup_ds.open();
+            setup_ds.exec("CREATE TABLE t_life (id INTEGER PRIMARY KEY, s TEXT)");
+            string s100 = strmul("L", 100);
+            for (int i = 1; i <= 10; ++i) {
+                setup_ds.exec("INSERT INTO t_life (id, s) VALUES (%v, %v)", i, s100);
+            }
+            setup_ds.commit();
+        }
+
+        code run_bounded = sub (string label, code fn) {
+            Queue done();
+            background sub () {
+                try {
+                    fn();
+                    done.push({"ok": True});
+                } catch (hash<ExceptionInfo> ex) {
+                    done.push({"ok": False, "ex": ex});
+                }
+            }();
+            hash<auto> res = done.get(15s);
+            assertTrue(res.ok, sprintf("%s completed without error/deadlock (ex=%y)", label, res.ex));
+        };
+
+        # 1. ds.rollback() with open SQLStatement
+        run_bounded("ds.rollback() with open SQLStatement", sub () {
+            Datasource ds(connstr);
+            ds.setOption("max_response_size", 250);
+            ds.open();
+            on_exit ds.close();
+            SQLStatement stmt(ds);
+            stmt.prepare("SELECT s FROM t_life ORDER BY id");
+            stmt.exec();
+            assertThrows("DBI:SQLITE3:RESPONSE-SIZE-ERROR", sub () {
+                stmt.fetchRows(-1);
+            }, NOTHING, "lifecycle rollback: fetchRows exceeds limit");
+            ds.rollback();
+            assertEq(1, ds.selectRow("SELECT 1 AS ok").ok, "lifecycle rollback: next query succeeds");
+        });
+
+        # 2. ds.commit() with open SQLStatement
+        run_bounded("ds.commit() with open SQLStatement", sub () {
+            Datasource ds(connstr);
+            ds.setOption("max_response_size", 250);
+            ds.open();
+            on_exit ds.close();
+            SQLStatement stmt(ds);
+            stmt.prepare("SELECT s FROM t_life ORDER BY id");
+            stmt.exec();
+            assertThrows("DBI:SQLITE3:RESPONSE-SIZE-ERROR", sub () {
+                stmt.fetchRows(-1);
+            }, NOTHING, "lifecycle commit: fetchRows exceeds limit");
+            ds.commit();
+            assertEq(2, ds.selectRow("SELECT 2 AS ok").ok, "lifecycle commit: next query succeeds");
+        });
+
+        # 3. ds.close() with open SQLStatement
+        run_bounded("ds.close() with open SQLStatement", sub () {
+            Datasource ds(connstr);
+            ds.setOption("max_response_size", 250);
+            ds.open();
+            SQLStatement stmt(ds);
+            stmt.prepare("SELECT s FROM t_life ORDER BY id");
+            stmt.exec();
+            assertThrows("DBI:SQLITE3:RESPONSE-SIZE-ERROR", sub () {
+                stmt.fetchRows(-1);
+            }, NOTHING, "lifecycle close: fetchRows exceeds limit");
+            assertThrows("DATASOURCE-TRANSACTION-EXCEPTION", sub () {
+                ds.close();
+            }, NOTHING, "lifecycle close: closing while in transaction rolls back cleanly without deadlock");
+            assertEq(3, ds.selectRow("SELECT 3 AS ok").ok, "lifecycle close: next query succeeds");
+            ds.rollback();
+            ds.close();
+        });
+
+        # 4. DatasourcePool (max=1) with open SQLStatement + second thread acquisition
+        run_bounded("DatasourcePool rollback + second thread acquisition", sub () {
+            DatasourcePool dsp({
+                "type": "sqlite3",
+                "db": dbpath,
+                "options": {"max_response_size": 250},
+                "min": 1,
+                "max": 1,
+            });
+            {
+                SQLStatement stmt(dsp);
+                stmt.prepare("SELECT s FROM t_life ORDER BY id");
+                stmt.exec();
+                assertThrows("DBI:SQLITE3:RESPONSE-SIZE-ERROR", sub () {
+                    stmt.fetchRows(-1);
+                }, NOTHING, "lifecycle pool: fetchRows exceeds limit");
+                dsp.rollback();
+            }
+            Queue t2_q();
+            background sub () {
+                try {
+                    hash<auto> r = dsp.selectRow("SELECT 4 AS ok");
+                    dsp.rollback();
+                    t2_q.push({"ok": True, "val": r.ok});
+                } catch (hash<ExceptionInfo> ex) {
+                    t2_q.push({"ok": False, "ex": ex});
+                }
+            }();
+            hash<auto> t2_res = t2_q.get(15s);
+            assertTrue(t2_res.ok, sprintf("lifecycle pool: second thread acquired connection (ex=%y)", t2_res.ex));
+            assertEq(4, t2_res.val, "lifecycle pool: second thread query returned 4");
+        });
+    }
+}

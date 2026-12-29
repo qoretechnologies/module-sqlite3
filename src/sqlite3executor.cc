@@ -557,8 +557,40 @@ static int check_no_trailing_statement(sqlite3* db, const char* tail, const char
     return 0;
 }
 
-QoreSqlite3Executor::QoreSqlite3Executor(sqlite3* handler, const QoreEncoding* enc, ExceptionSink* xsink)
-        : QoreSqlite3ExecBase(enc, new QoreListNode(autoTypeInfo)), m_handler(handler) {
+//! Counts payload bytes plus 8 bytes per cell (minimum 8 bytes per row) for the current SQLite3 row (qore#10299)
+static inline uint64_t qore_sqlite3_row_bytes(sqlite3_stmt* stmt) {
+    int ncols = sqlite3_column_count(stmt);
+    if (ncols <= 0) {
+        return 8;
+    }
+    uint64_t row_bytes = 0;
+    for (int i = 0; i < ncols; ++i) {
+        uint64_t cell_bytes = 0;
+        switch (sqlite3_column_type(stmt, i)) {
+            case SQLITE_NULL:
+                cell_bytes = 0;
+                break;
+            case SQLITE_INTEGER:
+                cell_bytes = sizeof(int64);
+                break;
+            case SQLITE_FLOAT:
+                cell_bytes = sizeof(double);
+                break;
+            default: {
+                int n = sqlite3_column_bytes(stmt, i);
+                cell_bytes = n > 0 ? static_cast<uint64_t>(n) : 0;
+                break;
+            }
+        }
+        row_bytes += cell_bytes + 8;
+    }
+    return row_bytes;
+}
+
+QoreSqlite3Executor::QoreSqlite3Executor(sqlite3* handler, const QoreEncoding* enc, ExceptionSink* xsink,
+        int64 max_response_size)
+        : QoreSqlite3ExecBase(enc, new QoreListNode(autoTypeInfo)), m_handler(handler),
+          m_max_response_size(max_response_size) {
 }
 
 QoreSqlite3Executor::~QoreSqlite3Executor() {
@@ -657,11 +689,23 @@ QoreListNode* QoreSqlite3Executor::select_rows(
 
     ReferenceHolder<QoreListNode> res(new QoreListNode(autoTypeInfo), xsink);
     int row_count = 0;
+    uint64_t total_bytes = 0;
 
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
         // Check for interrupt periodically during fetch (every 100 rows)
         if ((row_count % 100) == 0 && qore_check_cancel(xsink)) {
             return nullptr;
+        }
+        if (m_max_response_size > 0) {
+            uint64_t row_bytes = qore_sqlite3_row_bytes(stmt);
+            uint64_t limit = static_cast<uint64_t>(m_max_response_size);
+            if (row_bytes > limit - total_bytes) {
+                xsink->raiseException("DBI:SQLITE3:RESPONSE-SIZE-ERROR",
+                    "SQLite3 query result exceeded max_response_size limit of %lld bytes",
+                    static_cast<long long>(m_max_response_size));
+                return nullptr;
+            }
+            total_bytes += row_bytes;
         }
         ++row_count;
 
@@ -736,10 +780,22 @@ QoreHashNode* QoreSqlite3Executor::select_internal(
 
     // fetch the results
     int row_count = 0;
+    uint64_t total_bytes = 0;
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
         // Check for interrupt periodically during fetch (every 100 rows)
         if ((row_count % 100) == 0 && qore_check_cancel(xsink)) {
             return nullptr;
+        }
+        if (m_max_response_size > 0) {
+            uint64_t row_bytes = qore_sqlite3_row_bytes(stmt);
+            uint64_t limit = static_cast<uint64_t>(m_max_response_size);
+            if (row_bytes > limit - total_bytes) {
+                xsink->raiseException("DBI:SQLITE3:RESPONSE-SIZE-ERROR",
+                    "SQLite3 query result exceeded max_response_size limit of %lld bytes",
+                    static_cast<long long>(m_max_response_size));
+                return nullptr;
+            }
+            total_bytes += row_bytes;
         }
         ++row_count;
 
@@ -844,6 +900,7 @@ int QoreSqlite3PreparedStatement::exec(bool autocommit, ExceptionSink* xsink) {
         return -1;
     }
     row_count = -1;
+    response_bytes = 0;
 
     // DML and DDL statements without results must be stepped by exec(); result-producing statements are stepped lazily
     // by next() and the fetch APIs. When count_changes is enabled, ordinary DML exposes one synthetic result column;
@@ -892,6 +949,21 @@ bool QoreSqlite3PreparedStatement::next(ExceptionSink* xsink) {
             raise_sqlite3_error(xsink, "SQLITE3-STATEMENT-FETCH-ERROR", conn->handler());
         }
         return false;
+    }
+    int64 max_limit = conn ? conn->getMaxResponseSize() : 0;
+    if (max_limit > 0) {
+        uint64_t row_bytes = qore_sqlite3_row_bytes(stmt);
+        uint64_t limit = static_cast<uint64_t>(max_limit);
+        if (response_bytes >= limit || row_bytes > limit - response_bytes) {
+            sql_active = false;
+            if (xsink) {
+                xsink->raiseException("DBI:SQLITE3:RESPONSE-SIZE-ERROR",
+                    "SQLite3 query result exceeded max_response_size limit of %lld bytes",
+                    static_cast<long long>(max_limit));
+            }
+            return false;
+        }
+        response_bytes += row_bytes;
     }
     if (row_count == -1) {
         row_count = 1;
@@ -949,6 +1021,9 @@ QoreHashNode* QoreSqlite3PreparedStatement::getOutputHash(ExceptionSink* xsink, 
             break;
         }
     }
+    if (*xsink) {
+        return nullptr;
+    }
 
     return rv.release();
 }
@@ -981,6 +1056,9 @@ QoreListNode* QoreSqlite3PreparedStatement::getOutputList(ExceptionSink* xsink, 
         if (maxrows > 0 && row_count == end) {
             break;
         }
+    }
+    if (*xsink) {
+        return nullptr;
     }
 
     return rv.release();
@@ -1088,6 +1166,9 @@ QoreColumnarResult* QoreSqlite3PreparedStatement::fetchColumnar(int rows, Except
             break;
         }
     }
+    if (*xsink) {
+        return nullptr;
+    }
 
     ReferenceHolder<QoreHashNode> columns(new QoreHashNode(autoTypeInfo), xsink);
     for (int i = 0; i < column_count; ++i) {
@@ -1194,4 +1275,5 @@ void QoreSqlite3PreparedStatement::reset(ExceptionSink* xsink) {
 
     sql_active = false;
     row_count = -1;
+    response_bytes = 0;
 }

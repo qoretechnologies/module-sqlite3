@@ -41,7 +41,10 @@ class Sqlite3DestinationOptionsTest inherits QUnit::Test {
 
     testDeclared() {
         assertTrue(inlist("DestinationOptions", dbi_get_driver_capability_list("sqlite3")), "the capability");
-        # no option can be set, so none can name a file or other target
-        assertEq({}, dbi_get_driver_options("sqlite3"), "no options");
+        # none of the driver's options chooses a file or other connection target
+        hash<auto> opts = dbi_get_driver_options("sqlite3");
+        foreach string name in (keys opts) {
+            assertFalse(boolean(opts{name}.destination), sprintf("option %y is not a destination option", name));
+        }
     }
 }

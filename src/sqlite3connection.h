@@ -26,7 +26,54 @@
 #include <sqlite3.h>
 #include <qore/Qore.h>
 
+#include <cerrno>
+#include <cstdlib>
 #include <string>
+
+#define QORE_SQLITE3_OPT_MAX_RESPONSE_SIZE "max_response_size"
+
+//! Parses and validates the max_response_size option (non-negative integer or strict base-10 integer string; qore#10299)
+static inline int qore_sqlite3_parse_max_response_size(const QoreValue& v, int64& limit, ExceptionSink* xsink) {
+    if (v.getType() == NT_INT) {
+        int64 val = v.getAsBigInt();
+        if (val < 0) {
+            xsink->raiseException("DBI:SQLITE3:OPTION-ERROR", "max_response_size must be >= 0 (got %lld)",
+                static_cast<long long>(val));
+            return -1;
+        }
+        limit = val;
+        return 0;
+    }
+    if (v.getType() == NT_STRING) {
+        QoreStringDataHelper value(v);
+        QoreString str(value.c_str(), value.size(), value.getEncoding());
+        str.trim();
+        const char* s = str.c_str();
+        if (!s || !*s) {
+            xsink->raiseException("DBI:SQLITE3:OPTION-ERROR",
+                "max_response_size must be a non-negative integer (got empty string)");
+            return -1;
+        }
+        if (*s == '-') {
+            xsink->raiseException("DBI:SQLITE3:OPTION-ERROR",
+                "max_response_size must be >= 0 (got '%s')", s);
+            return -1;
+        }
+        errno = 0;
+        char* end = nullptr;
+        long long val = strtoll(s, &end, 10);
+        if (errno == ERANGE || !end || end == s || *end != '\0' || val < 0) {
+            xsink->raiseException("DBI:SQLITE3:OPTION-ERROR",
+                "max_response_size must be a non-negative integer (got '%s')", s);
+            return -1;
+        }
+        limit = static_cast<int64>(val);
+        return 0;
+    }
+    xsink->raiseException("DBI:SQLITE3:OPTION-ERROR",
+        "max_response_size must be a non-negative integer (got type '%s')", v.getTypeName());
+    return -1;
+}
 
 //! Installs the cancellation check of the statements that run on a connection
 /** SQLite calls the check every few thousand instructions of a running statement, also while it compiles one and
@@ -111,6 +158,26 @@ public:
         return enc;
     }
 
+    //! Returns the maximum result size in bytes for a single query (0 = no limit; qore#10299)
+    DLLLOCAL int64 getMaxResponseSize() const {
+        return m_max_response_size;
+    }
+
+    DLLLOCAL int setOption(const char* opt, const QoreValue val, ExceptionSink* xsink) {
+        if (!strcasecmp(opt, QORE_SQLITE3_OPT_MAX_RESPONSE_SIZE)) {
+            return qore_sqlite3_parse_max_response_size(val, m_max_response_size, xsink);
+        }
+        xsink->raiseException("DBI:SQLITE3:OPTION-ERROR", "unknown option '%s'", opt);
+        return -1;
+    }
+
+    DLLLOCAL QoreValue getOption(const char* opt) const {
+        if (!strcasecmp(opt, QORE_SQLITE3_OPT_MAX_RESPONSE_SIZE)) {
+            return m_max_response_size;
+        }
+        return QoreValue();
+    }
+
 private:
     //! The current sqlite3 connection.
     sqlite3* m_handler;
@@ -119,6 +186,9 @@ private:
 
     //! The character encoding touse for string data
     const QoreEncoding* enc;
+
+    //! maximum result size in bytes for a single query (0 = no limit; qore#10299)
+    int64 m_max_response_size = 0;
 };
 
 #endif
