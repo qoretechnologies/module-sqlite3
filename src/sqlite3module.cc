@@ -334,7 +334,7 @@ static QoreValue qore_sqlite3_select_rows(Datasource* ds, const QoreString* qstr
         ExceptionSink* xsink) {
     checkInit();
     QoreSqlite3Connection* d = (QoreSqlite3Connection*)ds->getPrivateData();
-    QoreSqlite3Executor exec(d->handler(), d->getEncoding(), xsink);
+    QoreSqlite3Executor exec(d->handler(), d->getEncoding(), xsink, d->getMaxResponseSize());
     return exec.select_rows(ds, qstr, args, xsink);
 }
 
@@ -342,7 +342,7 @@ static QoreValue qore_sqlite3_select(Datasource* ds, const QoreString* qstr, con
     ExceptionSink* xsink) {
     checkInit();
     QoreSqlite3Connection* d = (QoreSqlite3Connection*)ds->getPrivateData();
-    QoreSqlite3Executor exec(d->handler(), d->getEncoding(), xsink);
+    QoreSqlite3Executor exec(d->handler(), d->getEncoding(), xsink, d->getMaxResponseSize());
     return exec.select(ds, qstr, args, xsink);
 }
 
@@ -386,14 +386,14 @@ static QoreValue qore_sqlite3_exec(Datasource* ds, const QoreString* qstr, const
         ExceptionSink* xsink) {
     checkInit();
     QoreSqlite3Connection* d = (QoreSqlite3Connection*)ds->getPrivateData();
-    QoreSqlite3Executor exec(d->handler(), d->getEncoding(), xsink);
+    QoreSqlite3Executor exec(d->handler(), d->getEncoding(), xsink, d->getMaxResponseSize());
     return exec.exec(ds, qstr, args, xsink);
 }
 
 static QoreValue qore_sqlite3_exec_raw(Datasource* ds, const QoreString* qstr, ExceptionSink* xsink) {
     checkInit();
     QoreSqlite3Connection* d = (QoreSqlite3Connection*)ds->getPrivateData();
-    QoreSqlite3Executor exec(d->handler(), d->getEncoding(), xsink);
+    QoreSqlite3Executor exec(d->handler(), d->getEncoding(), xsink, d->getMaxResponseSize());
     return exec.execRaw(ds, qstr, xsink);
 }
 
@@ -568,10 +568,20 @@ static bool qore_sqlite3_stmt_next(SQLStatement* stmt, ExceptionSink* xsink) {
 static int qore_sqlite3_stmt_close(SQLStatement* stmt, ExceptionSink* xsink) {
     QoreSqlite3PreparedStatement* bg = (QoreSqlite3PreparedStatement*)stmt->getPrivateData();
     assert(bg);
+    stmt->setPrivateData(nullptr);
     bg->reset(xsink);
     delete bg;
-    stmt->setPrivateData(nullptr);
     return *xsink ? -1 : 0;
+}
+
+static int qore_sqlite3_opt_set(Datasource* ds, const char* opt, const QoreValue val, ExceptionSink* xsink) {
+    QoreSqlite3Connection* d = (QoreSqlite3Connection*)ds->getPrivateData();
+    return d->setOption(opt, val, xsink);
+}
+
+static QoreValue qore_sqlite3_opt_get(const Datasource* ds, const char* opt) {
+    const QoreSqlite3Connection* d = (const QoreSqlite3Connection*)ds->getPrivateData();
+    return d->getOption(opt);
 }
 
 static void qore_sqlite3_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink) {
@@ -625,6 +635,18 @@ static void qore_sqlite3_module_init(QoreModuleInitContext& ctx, ExceptionSink& 
     methods.add(QDBI_METHOD_STMT_AFFECTED_ROWS,     qore_sqlite3_stmt_affected_rows);
     methods.add(QDBI_METHOD_STMT_GET_OUTPUT,        qore_sqlite3_stmt_get_output);
     methods.add(QDBI_METHOD_STMT_GET_OUTPUT_ROWS,   qore_sqlite3_stmt_get_output_rows);
+    methods.add(QDBI_METHOD_OPT_SET,                qore_sqlite3_opt_set);
+    methods.add(QDBI_METHOD_OPT_GET,                qore_sqlite3_opt_get);
+
+#ifdef QORE_HAVE_DBI_DESTINATION_OPTIONS
+    methods.registerOption(QORE_SQLITE3_OPT_MAX_RESPONSE_SIZE,
+        "maximum result size in bytes for a single SQLite3 query (0 = no limit, default: 0); counts payload bytes "
+        "plus 8 bytes per cell while rows arrive", bigIntTypeInfo, 0);
+#else
+    methods.registerOption(QORE_SQLITE3_OPT_MAX_RESPONSE_SIZE,
+        "maximum result size in bytes for a single SQLite3 query (0 = no limit, default: 0); counts payload bytes "
+        "plus 8 bytes per cell while rows arrive", bigIntTypeInfo);
+#endif
 
     // register database functions with DBI subsystem
     DBID_SQLITE3 = DBI.registerDriver("sqlite3", methods,

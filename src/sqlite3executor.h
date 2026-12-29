@@ -70,7 +70,7 @@ public:
         \retval Qore node type by its sqlite afinity.
                     Possible types: int, float, binary, string, and NULL
     */
-    DLLLOCAL static QoreValue columnValue(sqlite3_stmt* stmt, int index);
+    DLLLOCAL static QoreValue columnValue(sqlite3_stmt* stmt, int index, ExceptionSink* xsink);
 
 protected:
     //! Encoding to use
@@ -87,7 +87,8 @@ protected:
 */
 class QoreSqlite3Executor : public QoreSqlite3ExecBase {
 public:
-    DLLLOCAL QoreSqlite3Executor(sqlite3* handler, const QoreEncoding* enc, ExceptionSink* xsink);
+    DLLLOCAL QoreSqlite3Executor(sqlite3* handler, const QoreEncoding* enc, ExceptionSink* xsink,
+        int64 max_response_size = 0);
 
     DLLLOCAL ~QoreSqlite3Executor();
 
@@ -150,6 +151,8 @@ public:
 protected:
     //! Current sqlite3 connection.
     sqlite3* m_handler;
+    //! maximum result size in bytes for a single query (0 = no limit; qore#10299)
+    int64 m_max_response_size = 0;
 
     /*! \brief Internal implementation of select() DB API.
         \param ds a Datasource reference from Qore API.
@@ -208,6 +211,9 @@ protected:
 
     // row count
     int row_count = -1;
+
+    //! accumulated response bytes for max_response_size enforcement (qore#10299)
+    uint64_t response_bytes = 0;
 
     DLLLOCAL int prepareIntern(const QoreListNode* args, ExceptionSink* xsink);
 };
