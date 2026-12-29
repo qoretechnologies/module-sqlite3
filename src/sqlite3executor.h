@@ -70,7 +70,7 @@ public:
         \retval Qore node type by its sqlite afinity.
                     Possible types: int, float, binary, string, and NULL
     */
-    DLLLOCAL static QoreValue columnValue(sqlite3_stmt* stmt, int index);
+    DLLLOCAL static QoreValue columnValue(sqlite3_stmt* stmt, int index, ExceptionSink* xsink);
 
 protected:
     //! Encoding to use
