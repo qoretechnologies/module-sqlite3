@@ -42,6 +42,10 @@ class Sqlite3StatementAutocommitTest inherits QUnit::Test {
         SQLStatement stmt(ds);
         stmt.prepare("insert into items values (1)");
         stmt.exec();
+        if (hasServerAutocommit()) {
+            assertTrue(inlist("ServerAutocommit", ds.getCapabilityList()));
+            assertFalse(ds.inTransaction());
+        }
         assertEq(1, committedRows(db));
         stmt.exec();
         assertEq(2, committedRows(db));
@@ -79,5 +83,15 @@ class Sqlite3StatementAutocommitTest inherits QUnit::Test {
         assertEq(0, committedRows(db));
         ds.rollback();
         assertEq(0, committedRows(db));
+    }
+
+    private bool hasServerAutocommit() {
+        Program p(PO_NEW_STYLE);
+        try {
+            p.parse("int sub f() { return DBI_CAP_SERVER_AUTOCOMMIT; }", "check");
+            return True;
+        } catch (hash<ExceptionInfo> ex) {
+            return False;
+        }
     }
 }

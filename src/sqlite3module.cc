@@ -620,6 +620,8 @@ static void qore_sqlite3_module_init(QoreModuleInitContext& ctx, ExceptionSink& 
     methods.add(QDBI_METHOD_STMT_BIND_PLACEHOLDERS, qore_sqlite3_stmt_bind_placeholders);
     methods.add(QDBI_METHOD_STMT_BIND_VALUES,       qore_sqlite3_stmt_bind_values);
     methods.add(QDBI_METHOD_STMT_EXEC,              qore_sqlite3_stmt_exec);
+    // sqlite3_prepare_v2() already makes column metadata available without sqlite3_step().
+    methods.add(QDBI_METHOD_STMT_EXEC_DESCRIBE, qore_sqlite3_stmt_define);
     methods.add(QDBI_METHOD_STMT_DEFINE,            qore_sqlite3_stmt_define);
     methods.add(QDBI_METHOD_STMT_FETCH_ROW,         qore_sqlite3_stmt_fetch_row);
     methods.add(QDBI_METHOD_STMT_FETCH_ROWS,        qore_sqlite3_stmt_fetch_rows);
@@ -653,6 +655,9 @@ static void qore_sqlite3_module_init(QoreModuleInitContext& ctx, ExceptionSink& 
         // the driver declares the options that choose the connection target: it has no options, so no option setter
         // counts as code that chose the connection in the sandbox checks of the Qore library (qore#8346)
         | DBI_CAP_DESTINATION_OPTIONS
+#endif
+#ifdef DBI_CAP_SERVER_AUTOCOMMIT
+        | DBI_CAP_SERVER_AUTOCOMMIT
 #endif
         | DBI_CAP_TRANSACTION_MANAGEMENT
         | DBI_CAP_BIND_BY_VALUE

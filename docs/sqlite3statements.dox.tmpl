@@ -39,7 +39,10 @@ result = ds.select("select * from orders where amount > %d", min_amount);
 
     @section sqlite3_sqlstatement Using SQLStatement
 
-    The sqlite3 driver supports the SQLStatement API for prepared statements:
+    The sqlite3 driver supports the SQLStatement API for prepared statements.
+
+    SQLite provides column information at prepare time, before the first step.
+    Calling \c describe() leaves execution to the caller and returns an empty hash for SQL without result columns.
 
     @par Example
     @code{.py}
