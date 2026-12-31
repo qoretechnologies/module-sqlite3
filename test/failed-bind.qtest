@@ -1,0 +1,101 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# Values of a prepared statement whose bind failed:
+# - a failed bind clears all values bound to the statement, and the statement is not executed until it is bound again
+# - a value in a list of values that is an opaque reference is bound as its target
+
+%allow-opaque-references
+%requires QUnit
+%exec-class FailedBindTest
+
+class FailedBindTest inherits QUnit::Test {
+    constructor() : QUnit::Test("FailedBindTest", "1.0", \ARGV) {
+        addTestCase("a failed bind() refuses execution until the next bind", \failedBindTest());
+        addTestCase("a failed bind of the values of prepare()", \failedPrepareTest());
+        addTestCase("a failed bind does not mix the values of two binds", \noMixTest());
+        addTestCase("references in values", \referenceTest());
+        set_return_value(main());
+    }
+
+    private Datasource getDatasource() {
+        Datasource ds("sqlite3", "", "", ":memory:");
+        ds.exec("create temporary table failed_bind_test (a integer, b text)");
+        return ds;
+    }
+
+    failedBindTest() {
+        Datasource ds = getDatasource();
+        on_exit ds.rollback();
+        SQLStatement stmt(ds);
+        stmt.prepare("insert into failed_bind_test (a, b) values (%v, %v)");
+        stmt.bind(1, "one");
+        stmt.exec();
+        # the second value cannot be bound
+        assertThrows("SQLITE3-BIND-EXCEPTION", \stmt.bind(), (2, {"x": 1}));
+        assertThrows("SQLITE3-STATEMENT-EXEC-ERROR", "values are bound again", \stmt.exec());
+        # still refused at a second attempt
+        assertThrows("SQLITE3-STATEMENT-EXEC-ERROR", "values are bound again", \stmt.exec());
+        assertEq(({"a": 1, "b": "one"},), ds.selectRows("select a, b from failed_bind_test order by a"));
+        stmt.bind(3, "three");
+        stmt.exec();
+        assertEq(({"a": 1, "b": "one"}, {"a": 3, "b": "three"}),
+            ds.selectRows("select a, b from failed_bind_test order by a"));
+    }
+
+    failedPrepareTest() {
+        Datasource ds = getDatasource();
+        on_exit ds.rollback();
+        SQLStatement stmt(ds);
+        stmt.prepare("insert into failed_bind_test (a, b) values (%v, %v)", 1, {"x": 1});
+        # the statement is prepared with its values at its first execution, and again at the next one
+        assertThrows("SQLITE3-BIND-EXCEPTION", \stmt.exec());
+        assertThrows("SQLITE3-BIND-EXCEPTION", \stmt.exec());
+        assertEq(0, ds.selectRow("select count(*) as n from failed_bind_test").n);
+        # the values of prepare() are those of the statement until it is prepared again
+        assertThrows("SQLITE3-BIND-EXCEPTION", \stmt.bind(), (2, "two"));
+        assertEq(0, ds.selectRow("select count(*) as n from failed_bind_test").n);
+        stmt.prepare("insert into failed_bind_test (a, b) values (%v, %v)", 2, "two");
+        stmt.exec();
+        assertEq(({"a": 2, "b": "two"},), ds.selectRows("select a, b from failed_bind_test"));
+    }
+
+    noMixTest() {
+        Datasource ds = getDatasource();
+        on_exit ds.rollback();
+        ds.exec("insert into failed_bind_test values (1, 'one')");
+        SQLStatement stmt(ds);
+        stmt.prepare("select %v as a, %v as b, %v as c");
+        stmt.bind(1, "one", 1.5);
+        stmt.exec();
+        assertEq({"a": 1, "b": "one", "c": 1.5}, stmt.fetchRows(-1)[0]);
+        stmt.close();
+        stmt.prepare("select %v as a, %v as b, %v as c");
+        stmt.bind(1, "one", 1.5);
+        # the first value is bound, the second fails: no value of the first bind remains
+        assertThrows("SQLITE3-BIND-EXCEPTION", \stmt.bind(), (2, {"x": 1}, 2.5));
+        assertThrows("SQLITE3-STATEMENT-EXEC-ERROR", \stmt.exec());
+        stmt.bind(3, NULL);
+        stmt.exec();
+        assertEq({"a": 3, "b": NULL, "c": NULL}, stmt.fetchRows(-1)[0]);
+        stmt.close();
+    }
+
+    referenceTest() {
+        Datasource ds = getDatasource();
+        on_exit ds.rollback();
+        string s = "text";
+        int i = 7;
+        list<auto!> values = (NULL, NULL);
+        values[0] @= i;
+        values[1] @= s;
+        SQLStatement stmt(ds);
+        stmt.prepare("insert into failed_bind_test (a, b) values (%v, %v)");
+        stmt.bindArgs(values);
+        stmt.exec();
+        ds.vexec("insert into failed_bind_test (a, b) values (%v, %v)", values);
+        assertEq(({"a": 7, "b": "text"}, {"a": 7, "b": "text"}),
+            ds.selectRows("select a, b from failed_bind_test order by a"));
+        assertEq(({"b": "text"}, {"b": "text"}), ds.selectRows("select b from failed_bind_test where b = %v and a = %v",
+            values[1], values[0]));
+    }
+}
