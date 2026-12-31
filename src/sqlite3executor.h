@@ -215,7 +215,24 @@ protected:
     //! accumulated response bytes for max_response_size enforcement (qore#10299)
     uint64_t response_bytes = 0;
 
+    //! the keys of the columns of the current execution, made after its first step (see getColumnKeys())
+    std::vector<std::string> column_keys;
+    bool column_keys_set = false;
+
     DLLLOCAL int prepareIntern(const QoreListNode* args, ExceptionSink* xsink);
+
+    //! Returns the keys of the columns of the current execution; call only after its first step
+    /** @return the keys, or nullptr if an exception was raised
+    */
+    DLLLOCAL const std::vector<std::string>* getColumnKeys(ExceptionSink* xsink) {
+        if (!column_keys_set) {
+            if (qore_sqlite3_column_keys(stmt, column_keys, xsink)) {
+                return nullptr;
+            }
+            column_keys_set = true;
+        }
+        return &column_keys;
+    }
 };
 
 #endif

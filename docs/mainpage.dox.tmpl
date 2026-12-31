@@ -47,7 +47,9 @@ Datasource ds("sqlite3:@/tmp/my-file.sqlite(utf8)");
     well) raises \c SQLITE3-ZERO-BYTE; a zero byte in a bound value is part of the value.  Strings that are read are
     in UTF-8, with all of their bytes; column names (the keys of results and the names of
     @ref Qore::SQL::SQLStatement::describe() "SQLStatement::describe()") are converted to the default encoding of the
-    process, and the messages of SQLite are given in UTF-8.
+    process: in a process whose default encoding is not UTF-8, a column name that it cannot represent raises
+    \c ENCODING-CONVERSION-ERROR for the query (an alias in the SQL avoids it).  Text that is not valid UTF-8 is read
+    with its bytes.  The messages of SQLite are given in UTF-8.
 
     @subsection sqlite3cancel Cancellation
 

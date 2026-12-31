@@ -40,6 +40,23 @@ try {
     check(convert_encoding(ex.desc, "UTF-8") =~ /tablé/, sprintf("the message names 'tablé' (%y)",
         binary(ex.desc)));
 }
+# the name of a column of SQLStatement::describe() is the key's bytes
+{
+    SQLStatement stmt(ds);
+    stmt.prepare("select 1 as \"é\"");
+    hash<auto> d = stmt.describe();
+    check(binary(d.firstKey()) == <e9> && binary(d.firstValue().name) == <e9>,
+        sprintf("describe(): key and name in ISO-8859-1 (%y)", d));
+    stmt.close();
+}
+# the rest of the SQL that is not run is quoted readable
+try {
+    ds.exec("select 1; select 'é'");
+    check(False, "a second statement is refused");
+} catch (hash<ExceptionInfo> ex) {
+    check(convert_encoding(ex.desc, "UTF-8") =~ /'é'/, sprintf("the rest of the SQL is quoted (%y)",
+        binary(ex.desc)));
+}
 check(True, "done");
 ds.commit();
 ds.close();
