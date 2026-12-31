@@ -41,9 +41,9 @@ Datasource ds("sqlite3:@/tmp/my-file.sqlite(utf8)");
     @subsection sqlite3encoding Character Encoding
 
     The encoding of a connection is UTF-8, the encoding of SQLite text.  Text in a statement is converted to the
-    encoding of the connection: the SQL text, the values of \c %v and \c %s placeholders and the values bound to a
+    encoding of the connection: the SQL text, the values of \c \%v and \c \%s placeholders and the values bound to a
     prepared statement, in whatever encoding they are; a character that cannot be converted raises
-    \c ENCODING-CONVERSION-ERROR before the statement is executed.  SQL text with a zero byte (from a \c %s value as
+    \c ENCODING-CONVERSION-ERROR before the statement is executed.  SQL text with a zero byte (from a \c \%s value as
     well) raises \c SQLITE3-ZERO-BYTE; a zero byte in a bound value is part of the value.  Strings that are read are
     in UTF-8, with all of their bytes; column names (the keys of results and the names of
     @ref Qore::SQL::SQLStatement::describe() "SQLStatement::describe()") are converted to the default encoding of the
