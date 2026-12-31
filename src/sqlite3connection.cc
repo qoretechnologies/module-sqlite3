@@ -74,7 +74,7 @@ bool QoreSqlite3Connection::begin(ExceptionSink* xsink) {
     char * zErrMsg = 0;
     int rc = sqlite3_exec(m_handler, "BEGIN;", NULL, 0, &zErrMsg);
     if (rc != SQLITE_OK) {
-        xsink->raiseException("SQLITE3-BEGIN-ERROR", "%s", zErrMsg);
+        xsink->raiseException("SQLITE3-BEGIN-ERROR", qore_sqlite3_message("", zErrMsg));
         sqlite3_free(zErrMsg);
         return false;
     }
@@ -85,7 +85,7 @@ bool QoreSqlite3Connection::commit(ExceptionSink* xsink) {
     char * zErrMsg = 0;
     int rc = sqlite3_exec(m_handler, "COMMIT;", NULL, 0, &zErrMsg);
     if (rc != SQLITE_OK) {
-        xsink->raiseException("SQLITE3-COMMIT-ERROR", "%s", zErrMsg);
+        xsink->raiseException("SQLITE3-COMMIT-ERROR", qore_sqlite3_message("", zErrMsg));
         sqlite3_free(zErrMsg);
         return false;
     }
@@ -103,7 +103,7 @@ bool QoreSqlite3Connection::rollback(ExceptionSink* xsink) {
 
     int rc = sqlite3_exec(m_handler, "ROLLBACK;", NULL, 0, &zErrMsg);
     if (rc != SQLITE_OK) {
-        xsink->raiseException("SQLITE3-ROLLBACK-ERROR", "%s", zErrMsg);
+        xsink->raiseException("SQLITE3-ROLLBACK-ERROR", qore_sqlite3_message("", zErrMsg));
         sqlite3_free(zErrMsg);
         return false;
     }

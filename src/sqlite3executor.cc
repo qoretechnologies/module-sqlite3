@@ -269,7 +269,8 @@ private:
 int QoreSqlite3ExecBase::parseForBind(QoreString& str, const QoreListNode* args, ExceptionSink* xsink) {
     char quote = 0;
     const char *p = str.c_str();
-    QoreString tmp;
+    // values are pasted in the encoding of the statement text
+    QoreString tmp(str.getEncoding());
     int index = 0;
     int nParams = 0;
 
@@ -334,8 +335,12 @@ int QoreSqlite3ExecBase::parseForBind(QoreString& str, const QoreListNode* args,
         if ((*p) == 's') {
             if (DBI_concat_string(&tmp, v, xsink))
                 return -1;
-            str.replace(offset, 2, tmp.c_str());
-            p = str.c_str() + offset + tmp.strlen();
+            // all of the value's bytes (text with a zero byte is refused before it is prepared)
+            str.replace(offset, 2, &tmp, xsink);
+            if (*xsink) {
+                return -1;
+            }
+            p = str.c_str() + offset + tmp.size();
             tmp.clear();
             continue;
         }
@@ -397,8 +402,12 @@ int QoreSqlite3ExecBase::bindParameters(sqlite3_stmt* stmt, ExceptionSink* xsink
                 }
                 break;
             case NT_STRING: {
-                QoreStringValueHelper s(arg);
-                if (SQLITE_OK != sqlite3_bind_text(stmt, i+1, s->c_str(), s->strlen(), SQLITE_TRANSIENT)) {
+                // SQLite text is UTF-8
+                TempEncodingHelper s(arg.get<const QoreStringNode>(), QCS_UTF8, xsink);
+                if (!s) {
+                    return -1;
+                }
+                if (SQLITE_OK != sqlite3_bind_text(stmt, i+1, s->c_str(), s->size(), SQLITE_TRANSIENT)) {
                     xsink->raiseException("SQLITE3-BIND-EXCEPTION", "Failed to bind string");
                     return -1;
                 }
@@ -487,8 +496,12 @@ QoreValue QoreSqlite3ExecBase::columnValue(sqlite3_stmt * stmt, int index, Excep
             break;
     };
 
+    // SQLite text is UTF-8
     const char* txt = (const char*)sqlite3_column_text(stmt, index);
-    return new QoreStringNode(txt ? txt : "");
+    if (!txt) {
+        return new QoreStringNode(QCS_UTF8);
+    }
+    return new QoreStringNode(txt, static_cast<size_t>(sqlite3_column_bytes(stmt, index)), QCS_UTF8);
 }
 
 //! Raises an SQLite error with its result codes in the exception argument
@@ -508,7 +521,7 @@ static void raise_sqlite3_error(ExceptionSink* xsink, const char* err, sqlite3* 
     ReferenceHolder<QoreHashNode> arg(new QoreHashNode(autoTypeInfo), xsink);
     arg->setKeyValue("code", sqlite3_errcode(db), xsink);
     arg->setKeyValue("extended_code", sqlite3_extended_errcode(db), xsink);
-    xsink->raiseExceptionArg(err, arg.release(), "sqlite3 error: %s", sqlite3_errmsg(db));
+    xsink->raiseExceptionArg(err, arg.release(), qore_sqlite3_message("sqlite3 error: ", sqlite3_errmsg(db)));
 }
 
 //! Raises an exception if a statement follows the first statement of the SQL
@@ -672,6 +685,9 @@ QoreListNode* QoreSqlite3Executor::select_rows(
 
     sqlite3_stmt *stmt;
     const char* tail = nullptr;
+    if (qore_sqlite3_check_zero_byte(statement, xsink)) {
+        return nullptr;
+    }
     int rc = sqlite3_prepare_v2(m_handler, statement.c_str(), -1, &stmt, &tail);
     if (rc != SQLITE_OK) {
         raise_sqlite3_error(xsink, "SQLITE3-SELECT-ROWS", m_handler);
@@ -716,7 +732,10 @@ QoreListNode* QoreSqlite3Executor::select_rows(
             if (*xsink) {
                 return nullptr;
             }
-            head->setKeyValue(sqlite3_column_name(stmt, i), val.release(), xsink);
+            head->setKeyValue(qore_sqlite3_column_key(stmt, i), val.release(), xsink);
+            if (*xsink) {
+                return nullptr;
+            }
         }
         res->push(head.release(), xsink);
     }
@@ -756,6 +775,9 @@ QoreHashNode* QoreSqlite3Executor::select_internal(
 
     sqlite3_stmt* stmt;
     const char* tail = nullptr;
+    if (qore_sqlite3_check_zero_byte(statement, xsink)) {
+        return nullptr;
+    }
     int rc = sqlite3_prepare_v2(m_handler, statement.c_str(), -1, &stmt, &tail);
     if (rc != SQLITE_OK) {
         raise_sqlite3_error(xsink, calltype, m_handler);
@@ -775,7 +797,10 @@ QoreHashNode* QoreSqlite3Executor::select_internal(
     ReferenceHolder<QoreHashNode> hash(new QoreHashNode(autoTypeInfo), xsink);
 
     for (int i = 0; i < sqlite3_column_count(stmt); ++i) {
-        hash->setKeyValue(sqlite3_column_name(stmt, i), new QoreListNode(autoTypeInfo), xsink);
+        hash->setKeyValue(qore_sqlite3_column_key(stmt, i), new QoreListNode(autoTypeInfo), xsink);
+        if (*xsink) {
+            return nullptr;
+        }
     }
 
     // fetch the results
@@ -804,7 +829,11 @@ QoreHashNode* QoreSqlite3Executor::select_internal(
             if (*xsink) {
                 return nullptr;
             }
-            QoreListNode* node = hash->getKeyValue(sqlite3_column_name(stmt, i)).get<QoreListNode>();
+            QoreListNode* node = hash->getKeyValue(qore_sqlite3_column_key(stmt, i), xsink).get<QoreListNode>();
+            if (!node) {
+                assert(*xsink);
+                return nullptr;
+            }
             node->push(val.release(), xsink);
         }
     }
@@ -843,11 +872,14 @@ int QoreSqlite3PreparedStatement::prepare(const QoreString& sql, const QoreListN
 
     assert(!stmt);
     const char* tail = nullptr;
+    if (qore_sqlite3_check_zero_byte(*this->sql, xsink)) {
+        return -1;
+    }
     int rc = sqlite3_prepare_v2(conn->handler(), this->sql->c_str(), -1, &stmt, &tail);
     if (rc != SQLITE_OK) {
         if (!qore_sqlite3_take_auth_error(conn->handler(), xsink)
             && !qore_sqlite3_take_interrupt(conn->handler(), xsink)) {
-            xsink->raiseException("SQLITE3-PREPARE-ERROR", "%s", sqlite3_errmsg(conn->handler()));
+            xsink->raiseException("SQLITE3-PREPARE-ERROR", qore_sqlite3_message("", sqlite3_errmsg(conn->handler())));
         }
         return -1;
     }
@@ -868,8 +900,8 @@ int QoreSqlite3PreparedStatement::bind(const QoreListNode& l, ExceptionSink* xsi
 
     int rc = sqlite3_reset(stmt);
     if (rc != SQLITE_OK) {
-        xsink->raiseException("SQLITE3-STATEMENT-BIND-ERROR", "failed to reset statement before binding: %s",
-            sqlite3_errmsg(conn->handler()));
+        xsink->raiseException("SQLITE3-STATEMENT-BIND-ERROR", qore_sqlite3_message(
+            "failed to reset statement before binding: ", sqlite3_errmsg(conn->handler())));
         return -1;
     }
 
@@ -895,8 +927,8 @@ int QoreSqlite3PreparedStatement::exec(bool autocommit, ExceptionSink* xsink) {
     }
     int rc = sqlite3_reset(stmt);
     if (rc != SQLITE_OK) {
-        xsink->raiseException("SQLITE3-STATEMENT-EXEC-ERROR", "failed to reset statement before execution: %s",
-            sqlite3_errmsg(conn->handler()));
+        xsink->raiseException("SQLITE3-STATEMENT-EXEC-ERROR", qore_sqlite3_message(
+            "failed to reset statement before execution: ", sqlite3_errmsg(conn->handler())));
         return -1;
     }
     row_count = -1;
@@ -987,7 +1019,7 @@ QoreHashNode* QoreSqlite3PreparedStatement::getOutputHash(ExceptionSink* xsink, 
             if (i && !(i % 100) && qore_check_cancel(xsink, "initializing SQLite columnar result")) {
                 return nullptr;
             }
-            rv->setKeyValue(sqlite3_column_name(stmt, i), new QoreListNode(autoTypeInfo), xsink);
+            rv->setKeyValue(qore_sqlite3_column_key(stmt, i), new QoreListNode(autoTypeInfo), xsink);
             if (*xsink) {
                 return nullptr;
             }
@@ -1002,7 +1034,7 @@ QoreHashNode* QoreSqlite3PreparedStatement::getOutputHash(ExceptionSink* xsink, 
 
         if (rv->empty()) {
             for (int i = 0; i < sqlite3_column_count(stmt); ++i) {
-                rv->setKeyValue(sqlite3_column_name(stmt, i), new QoreListNode(autoTypeInfo), xsink);
+                rv->setKeyValue(qore_sqlite3_column_key(stmt, i), new QoreListNode(autoTypeInfo), xsink);
                 if (*xsink) {
                     return nullptr;
                 }
@@ -1013,7 +1045,11 @@ QoreHashNode* QoreSqlite3PreparedStatement::getOutputHash(ExceptionSink* xsink, 
             if (*xsink) {
                 return nullptr;
             }
-            QoreListNode* node = rv->getKeyValue(sqlite3_column_name(stmt, i)).get<QoreListNode>();
+            QoreListNode* node = rv->getKeyValue(qore_sqlite3_column_key(stmt, i), xsink).get<QoreListNode>();
+            if (!node) {
+                assert(*xsink);
+                return nullptr;
+            }
             node->push(val.release(), xsink);
         }
 
@@ -1049,7 +1085,10 @@ QoreListNode* QoreSqlite3PreparedStatement::getOutputList(ExceptionSink* xsink, 
             if (*xsink) {
                 return nullptr;
             }
-            head->setKeyValue(sqlite3_column_name(stmt, i), val.release(), xsink);
+            head->setKeyValue(qore_sqlite3_column_key(stmt, i), val.release(), xsink);
+            if (*xsink) {
+                return nullptr;
+            }
         }
         rv->push(head.release(), xsink);
 
@@ -1081,7 +1120,10 @@ QoreHashNode* QoreSqlite3PreparedStatement::fetchRow(ExceptionSink* xsink) {
         if (*xsink) {
             return nullptr;
         }
-        rv->setKeyValue(sqlite3_column_name(stmt, i), val.release(), xsink);
+        rv->setKeyValue(qore_sqlite3_column_key(stmt, i), val.release(), xsink);
+        if (*xsink) {
+            return nullptr;
+        }
     }
 
     return rv.release();
@@ -1175,7 +1217,7 @@ QoreColumnarResult* QoreSqlite3PreparedStatement::fetchColumnar(int rows, Except
         if (i && !(i % 100) && qore_check_cancel(xsink, "finalizing SQLite columnar result")) {
             return nullptr;
         }
-        columns->setKeyValue(builders[i]->getName(), builders[i]->finish(xsink), xsink);
+        columns->setKeyValue(QoreString(builders[i]->getName(), QCS_UTF8), builders[i]->finish(xsink), xsink);
         if (*xsink) {
             return nullptr;
         }
@@ -1214,7 +1256,7 @@ QoreHashNode* QoreSqlite3PreparedStatement::describe(ExceptionSink* xsink) {
             [](unsigned char c) { return std::toupper(c); });
 
         ReferenceHolder<QoreHashNode> col(new QoreHashNode(autoTypeInfo), xsink);
-        col->setKeyValue(namestr, new QoreStringNode(column_name), xsink);
+        col->setKeyValue(namestr, new QoreStringNode(column_name, QCS_UTF8), xsink);
 
         // SQLite uses dynamic typing, but sqlite3_column_decltype() exposes the declared type for direct table
         // columns without stepping (and therefore without consuming) the statement.  Apply SQLite's documented
@@ -1253,7 +1295,7 @@ QoreHashNode* QoreSqlite3PreparedStatement::describe(ExceptionSink* xsink) {
         // advertise nullable columns so consumers do not reject valid NULL results.
         col->setKeyValue(nullablestr, true, xsink);
 
-        h->setKeyValue(column_name, col.release(), xsink);
+        h->setKeyValue(QoreString(column_name, QCS_UTF8), col.release(), xsink);
     }
 
     return h.release();

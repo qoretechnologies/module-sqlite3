@@ -28,7 +28,31 @@
 
 #include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <string>
+
+//! Returns the name of a result column, which is UTF-8 in SQLite, as a string that a hash key is made from
+static inline QoreString qore_sqlite3_column_key(sqlite3_stmt* stmt, int i) {
+    return QoreString(sqlite3_column_name(stmt, i), QCS_UTF8);
+}
+
+//! Returns a message of SQLite, which is UTF-8, after a prefix, as a string in UTF-8
+static inline QoreStringNode* qore_sqlite3_message(const char* prefix, const char* msg) {
+    QoreStringNode* rv = new QoreStringNode(prefix, QCS_UTF8);
+    rv->concat(msg ? msg : "");
+    return rv;
+}
+
+//! Raises an exception if the SQL text holds a zero byte
+/** @return 0 for OK, -1 if an exception was raised
+*/
+static inline int qore_sqlite3_check_zero_byte(const QoreString& sql, ExceptionSink* xsink) {
+    if (memchr(sql.c_str(), 0, sql.size())) {
+        xsink->raiseException("SQLITE3-ZERO-BYTE", "the SQL text contains a zero byte and cannot be executed");
+        return -1;
+    }
+    return 0;
+}
 
 #define QORE_SQLITE3_OPT_MAX_RESPONSE_SIZE "max_response_size"
 

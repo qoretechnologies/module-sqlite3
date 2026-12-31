@@ -1,0 +1,100 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+# SPDX-License-Identifier: MIT
+
+%requires QUnit
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%requires sqlite3
+
+%exec-class Sqlite3EncodingTest
+
+#! Tests that text in a statement is converted to the encoding of the connection (UTF-8)
+/** Values bound with \c %v and inserted with \c %s, in any encoding, are stored as UTF-8; SQL text with a zero byte
+    is refused; strings, column names and messages are given in the right encoding, also in a process whose default
+    encoding is not UTF-8 (a child process started with \c --charset=ISO-8859-1).
+*/
+class Sqlite3EncodingTest inherits QUnit::Test {
+    private {
+        Datasource ds;
+    }
+
+    constructor() : QUnit::Test("Sqlite3Encoding", "1.0", \ARGV) {
+        ds = new Datasource("sqlite3", "", "", ":memory:");
+        ds.open();
+        ds.exec("create table t (id integer, v text)");
+
+        addTestCase("a bound string is stored as UTF-8", \boundStringTest());
+        addTestCase("a bound string of a prepared statement is stored as UTF-8", \preparedStringTest());
+        addTestCase("a %s value is stored as UTF-8", \stringValueTest());
+        addTestCase("SQL text with a zero byte is refused", \zeroByteTest());
+        addTestCase("strings, column names and messages in a process with ISO-8859-1", \defaultEncodingTest());
+
+        set_return_value(main());
+        ds.rollback();
+        ds.close();
+    }
+
+
+    private hash<auto> stored(int id) {
+        return ds.selectRow("select hex(v) as h, length(v) as l from t where id = %v", id);
+    }
+
+    boundStringTest() {
+        ds.exec("insert into t (id, v) values (1, %v)", convert_encoding("café", "ISO-8859-1"));
+        assertEq({"h": "636166C3A9", "l": 4}, stored(1));
+        assertEq("café", ds.selectRow("select v from t where id = 1").v);
+
+        # a string that UTF-8 cannot hold is not possible; one that is not valid in its own encoding is refused
+        assertThrows("ENCODING-CONVERSION-ERROR", \ds.exec(), ("insert into t (id, v) values (2, %v)",
+            binary_to_string(<ff>, "EUC-JP")));
+        assertEq(0, ds.selectRow("select count(1) as c from t where id = 2").c);
+    }
+
+    preparedStringTest() {
+        SQLStatement stmt(ds);
+        stmt.prepare("insert into t (id, v) values (%v, %v)");
+        stmt.bind(3, convert_encoding("naïve", "ISO-8859-1"));
+        stmt.exec();
+        stmt.close();
+        assertEq({"h": "6E61C3AF7665", "l": 5}, stored(3));
+    }
+
+    stringValueTest() {
+        ds.exec("insert into t (id, v) values (4, %s)", convert_encoding("'café'", "ISO-8859-1"));
+        assertEq({"h": "636166C3A9", "l": 4}, stored(4));
+    }
+
+    zeroByteTest() {
+        string nul = binary_to_string(<00>);
+        assertThrows("SQLITE3-ZERO-BYTE", "zero byte", \ds.exec(),
+            "insert into t (id, v) values (5, 'a')" + nul + " and more");
+        assertThrows("SQLITE3-ZERO-BYTE", "zero byte", \ds.exec(), ("insert into t (id, v) values (6, 'a') %s",
+            "-- x" + nul + "y"));
+        assertThrows("SQLITE3-ZERO-BYTE", "zero byte", \ds.select(), "select 1 as v" + nul + " from nowhere");
+        {
+            SQLStatement stmt(ds);
+            assertThrows("SQLITE3-ZERO-BYTE", "zero byte", sub () {
+                stmt.prepare("insert into t (id, v) values (7, 'a')" + nul + " x");
+                stmt.exec();
+            });
+        }
+        assertEq(0, ds.selectRow("select count(1) as c from t where id between 5 and 7").c);
+        # a zero byte in a bound value is part of the value
+        ds.exec("insert into t (id, v) values (8, %v)", "a" + nul + "b");
+        assertEq("610062", stored(8).h);
+        # and is read with all of its bytes
+        assertEq(3, ds.selectRow("select v from t where id = 8").v.size());
+    }
+
+    defaultEncodingTest() {
+        hash<auto> mod = get_module_hash().sqlite3;
+        string qore_bin = basename(QORE_ARGV[0] ?? "") == "qore" ? QORE_ARGV[0] : "qore";
+        string child = get_script_dir() + "/sqlite3-encoding-child.qr";
+        string cmd = sprintf("QORE_MODULE_DIR=%s %s --charset=ISO-8859-1 %s 2>&1; echo \"rc=$?\"",
+            dirname(mod.filename), qore_bin, child);
+        string out = backquote(cmd);
+        on_error printf("%s\n", out);
+        assertRegex("^OK 6\nrc=0\n$", out);
+    }
+}

@@ -1,0 +1,50 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+# SPDX-License-Identifier: MIT
+# started by sqlite3-encoding.qtest with --charset=ISO-8859-1; prints "OK <n>" if all checks pass, else the failures
+
+%requires sqlite3
+
+int ok = 0;
+list<string> errs = ();
+sub check(bool cond, string what) {
+    if (cond) {
+        ++ok;
+    } else {
+        push errs, what;
+    }
+}
+
+check(get_default_encoding() == "ISO-8859-1", "the default encoding is ISO-8859-1");
+Datasource ds("sqlite3", "", "", ":memory:");
+ds.open();
+ds.exec("create table t (id integer, v text)");
+# a %s value, which is in the default encoding here
+ds.exec("insert into t (id, v) values (1, %s)", "'café'");
+hash<auto> r = ds.selectRow("select hex(v) as h from t where id = 1");
+check(r.h == "636166C3A9", sprintf("a %%s value is stored as UTF-8 (%y)", r.h));
+# a string that is read is right in any encoding: UTF-8 stored by SQLite itself
+ds.exec("insert into t (id, v) values (2, cast(x'636166c3a9' as text))");
+string v = ds.selectRow("select v from t where id = 2").v;
+check(v == "café" && convert_encoding(v, "UTF-8").length() == 4, sprintf("a string read is 'café' (%y)", binary(v)));
+# a column name is a key in the default encoding
+r = ds.selectRow("select 1 as \"é\"");
+check(r.firstKey() == "é" && binary(r.firstKey()) == <e9>, sprintf("a column name is a key in ISO-8859-1 (%y)",
+    binary(r.firstKey())));
+# a message of SQLite is given in its own encoding, readable in the default one
+try {
+    ds.exec("select * from \"tablé\"");
+    check(False, "an error is raised");
+} catch (hash<ExceptionInfo> ex) {
+    check(convert_encoding(ex.desc, "UTF-8") =~ /tablé/, sprintf("the message names 'tablé' (%y)",
+        binary(ex.desc)));
+}
+check(True, "done");
+ds.commit();
+ds.close();
+if (errs) {
+    printf("FAILED: %y\n", errs);
+    exit(1);
+}
+printf("OK %d\n", ok);
