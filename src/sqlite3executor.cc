@@ -409,8 +409,9 @@ int QoreSqlite3ExecBase::bindParameters(sqlite3_stmt* stmt, ExceptionSink* xsink
     QoreValue arg;
 
     for (int i = 0; i < sqlite3_bind_parameter_count(stmt); ++i)     {
+        // SQL with SQLite's own placeholders and no %v has no list of values until bind() gives one: no value is NULL;
         // a value may be stored as a weak or opaque reference in the list of values; its target is bound
-        arg = m_realArgs->retrieveEntry(i).resolveIndirect();
+        arg = m_realArgs ? m_realArgs->retrieveEntry(i).resolveIndirect() : QoreValue();
         argType = arg.getType();
 
         switch (argType) {

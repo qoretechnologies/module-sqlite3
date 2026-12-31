@@ -119,7 +119,8 @@ ColumnarResult columns = stmt.fetchColumnar();
 
     When a value of a prepared statement cannot be bound, all of its values are cleared, and the statement is not
     executed until its values are bound again with \c SQLStatement::bind() or \c SQLStatement::bindArgs(), so an
-    execution never has values of two binds.  The values given to \c SQLStatement::prepare() are bound each time the
+    execution never has values of two binds; the execution raises \c SQLITE3-STATEMENT-EXEC-ERROR, or
+    \c SQLSTATEMENT-BIND-ERROR when the Qore library refuses it first.  The values given to \c SQLStatement::prepare() are bound each time the
     statement is prepared; when one of them cannot be bound, the statement is prepared again with other values.
 
     SQL with more than one statement raises the exception of the call that it is given to (\c SQLITE3-EXEC,
@@ -176,6 +177,9 @@ background sub() {
     |\c NULL / \c NOTHING|\c NULL|Qore NULL and NOTHING values are bound as SQLite NULL
 
     A value that is a weak or opaque reference in a list of values is bound as its target.
+
+    The values of SQLite's own placeholders (\c ?, \c ?NNN) can be given with \c SQLStatement::bind(), also for SQL
+    prepared with \c SQLStatement::prepareRaw(); a placeholder without a value is bound as \c NULL.
 
     @par Documentation
 */

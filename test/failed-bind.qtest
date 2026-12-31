@@ -3,6 +3,7 @@
 # Values of a prepared statement whose bind failed:
 # - a failed bind clears all values bound to the statement, and the statement is not executed until it is bound again
 # - a value in a list of values that is an opaque reference is bound as its target
+# - the values of SQLite's own placeholders can be given with bind()
 
 %allow-opaque-references
 %requires QUnit
@@ -14,7 +15,63 @@ class FailedBindTest inherits QUnit::Test {
         addTestCase("a failed bind of the values of prepare()", \failedPrepareTest());
         addTestCase("a failed bind does not mix the values of two binds", \noMixTest());
         addTestCase("references in values", \referenceTest());
+        addTestCase("values of SQLite's own placeholders", \ownPlaceholderTest());
         set_return_value(main());
+    }
+
+    #! asserts that the statement is not executed after a failed bind
+    /** The driver refuses it with SQLITE3-STATEMENT-EXEC-ERROR; a Qore library that keeps the state of the bind itself
+        refuses it before the driver is called, with SQLSTATEMENT-BIND-ERROR: exactly one of these two
+    */
+    private assertExecRefused(SQLStatement stmt) {
+        *hash<ExceptionInfo> ex;
+        try {
+            stmt.exec();
+        } catch (hash<ExceptionInfo> ex1) {
+            ex = ex1;
+        }
+        assertTrue(exists ex, "execution refused");
+        assertTrue(ex.err == "SQLITE3-STATEMENT-EXEC-ERROR" || ex.err == "SQLSTATEMENT-BIND-ERROR", ex.err);
+        assertRegex("bound again", ex.desc);
+    }
+
+    #! values of SQLite's own placeholders are given with bind()
+    ownPlaceholderTest() {
+        Datasource ds = getDatasource();
+        on_exit ds.rollback();
+        SQLStatement stmt(ds);
+        # prepare() without %v
+        stmt.prepare("select ? as a");
+        stmt.bind(5);
+        stmt.exec();
+        assertEq(({"a": 5},), stmt.fetchRows(-1));
+        stmt.close();
+        # without values: NULL
+        stmt.prepare("select ? as a");
+        stmt.exec();
+        assertEq(({"a": NULL},), stmt.fetchRows(-1));
+        stmt.close();
+        # prepareRaw() with numbered placeholders
+        stmt.prepareRaw("select ?1 as a, ?2 as b, ?1 as c");
+        stmt.bind(1, "x");
+        stmt.exec();
+        assertEq(({"a": 1, "b": "x", "c": 1},), stmt.fetchRows(-1));
+        stmt.bindArgs((2, "y"));
+        stmt.exec();
+        assertEq(({"a": 2, "b": "y", "c": 2},), stmt.fetchRows(-1));
+        stmt.close();
+        # a %v and an own placeholder: %v is ?1, the next ? is ?2
+        stmt.prepare("select %v as a, ? as b");
+        stmt.bind(3, "z");
+        stmt.exec();
+        assertEq(({"a": 3, "b": "z"},), stmt.fetchRows(-1));
+        stmt.close();
+        # an insert with prepareRaw()
+        stmt.prepareRaw("insert into failed_bind_test (a, b) values (?, ?)");
+        stmt.bind(4, "four");
+        stmt.exec();
+        stmt.close();
+        assertEq(({"a": 4, "b": "four"},), ds.selectRows("select a, b from failed_bind_test"));
     }
 
     private Datasource getDatasource() {
@@ -32,9 +89,9 @@ class FailedBindTest inherits QUnit::Test {
         stmt.exec();
         # the second value cannot be bound
         assertThrows("SQLITE3-BIND-EXCEPTION", \stmt.bind(), (2, {"x": 1}));
-        assertThrows("SQLITE3-STATEMENT-EXEC-ERROR", "values are bound again", \stmt.exec());
+        assertExecRefused(stmt);
         # still refused at a second attempt
-        assertThrows("SQLITE3-STATEMENT-EXEC-ERROR", "values are bound again", \stmt.exec());
+        assertExecRefused(stmt);
         assertEq(({"a": 1, "b": "one"},), ds.selectRows("select a, b from failed_bind_test order by a"));
         stmt.bind(3, "three");
         stmt.exec();
@@ -73,7 +130,7 @@ class FailedBindTest inherits QUnit::Test {
         stmt.bind(1, "one", 1.5);
         # the first value is bound, the second fails: no value of the first bind remains
         assertThrows("SQLITE3-BIND-EXCEPTION", \stmt.bind(), (2, {"x": 1}, 2.5));
-        assertThrows("SQLITE3-STATEMENT-EXEC-ERROR", \stmt.exec());
+        assertExecRefused(stmt);
         stmt.bind(3, NULL);
         stmt.exec();
         assertEq({"a": 3, "b": NULL, "c": NULL}, stmt.fetchRows(-1)[0]);

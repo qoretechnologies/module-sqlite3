@@ -19,6 +19,7 @@
     - when a value of a prepared statement cannot be bound, all of its values are cleared and the statement is not
       executed until its values are bound again, raising \c SQLITE3-STATEMENT-EXEC-ERROR (see @ref sqlite3statements)
     - a value that is a weak or opaque reference in a list of values is bound as its target
+    - the values of SQLite's own placeholders can be given with bind() (see @ref sqlite3statements)
 
     @section sqlite_1_4_0 sqlite3 Driver Version 1.4.0
     - @ref sqlite3_statement_transactions "Prepared statements" and \c selectColumnar() now honor the datasource's
