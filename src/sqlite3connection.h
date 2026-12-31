@@ -28,7 +28,59 @@
 
 #include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <string>
+#include <vector>
+
+//! Makes the keys of the columns of the current result of a statement
+/** The keys are the names of the columns, which are UTF-8 in SQLite, in the default encoding.  They are made once
+    for a result, after its first step: SQLite prepares a statement again at its first step if the schema has
+    changed, which can change its columns.
+
+    @return 0 for OK, -1 if an exception was raised (a name that the default encoding cannot represent)
+*/
+static inline int qore_sqlite3_column_keys(sqlite3_stmt* stmt, std::vector<std::string>& keys,
+        ExceptionSink* xsink) {
+    keys.clear();
+    int n = sqlite3_column_count(stmt);
+    keys.reserve(n);
+    for (int i = 0; i < n; ++i) {
+        const char* name = sqlite3_column_name(stmt, i);
+        if (!name) {
+            xsink->outOfMemory();
+            return -1;
+        }
+        if (QCS_DEFAULT == QCS_UTF8) {
+            keys.emplace_back(name);
+            continue;
+        }
+        QoreString str(name, QCS_UTF8);
+        TempEncodingHelper key(str, QCS_DEFAULT, xsink);
+        if (!key) {
+            return -1;
+        }
+        keys.emplace_back(key->c_str(), key->size());
+    }
+    return 0;
+}
+
+//! Returns a message of SQLite, which is UTF-8, after a prefix, as a string in UTF-8
+static inline QoreStringNode* qore_sqlite3_message(const char* prefix, const char* msg) {
+    QoreStringNode* rv = new QoreStringNode(prefix, QCS_UTF8);
+    rv->concat(msg ? msg : "");
+    return rv;
+}
+
+//! Raises an exception if the SQL text holds a zero byte
+/** @return 0 for OK, -1 if an exception was raised
+*/
+static inline int qore_sqlite3_check_zero_byte(const QoreString& sql, ExceptionSink* xsink) {
+    if (memchr(sql.c_str(), 0, sql.size())) {
+        xsink->raiseException("SQLITE3-ZERO-BYTE", "the SQL text contains a zero byte and cannot be executed");
+        return -1;
+    }
+    return 0;
+}
 
 #define QORE_SQLITE3_OPT_MAX_RESPONSE_SIZE "max_response_size"
 

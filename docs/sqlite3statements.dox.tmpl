@@ -133,7 +133,7 @@ ColumnarResult columns = stmt.fetchColumnar();
 
     @code{.py}
 # Create a pool with 5-20 connections
-DatasourcePool pool("sqlite3:@/path/to/db.sqlite", 5, 20);
+DatasourcePool pool("sqlite3", NOTHING, NOTHING, "db.sqlite", NOTHING, NOTHING, 5, 20);
 
 # Each thread gets its own connection from the pool
 background sub() {
