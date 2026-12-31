@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: MIT
 
 %requires QUnit
-%requires Util
+%requires FsUtil
 %prepend-module-path "${SCRIPT_DIR}/../build"
 %requires sqlite3
 
@@ -73,11 +73,8 @@ class Sqlite3EncodingTest inherits QUnit::Test {
     # a column renamed by another connection between prepare() and exec(): SQLite prepares the statement again at
     # its first step, which changes its columns
     renamedColumnTest() {
-        string file = sprintf("%s/qore-sqlite3-encoding-%d-%d.sqlite", tmp_location(), getpid(),
-            now_us().getEpochSeconds());
-        on_exit {
-            unlink(file);
-        }
+        TmpDir tmp("qore-sqlite3-encoding-");
+        string file = tmp.path + "/db.sqlite";
         Datasource rds("sqlite3", "", "", file);
         Datasource other("sqlite3", "", "", file);
         rds.open();
@@ -135,6 +132,22 @@ class Sqlite3EncodingTest inherits QUnit::Test {
                 rds.commit();
             }
         }
+
+        # a statement executed again after a rename by another connection has the new columns
+        rds.exec("create table r9 (a integer, b text)");
+        rds.exec("insert into r9 values (1, 'x')");
+        rds.commit();
+        SQLStatement stmt(rds);
+        stmt.prepare("select * from r9");
+        stmt.exec();
+        assertEq({"a": (1,), "b": ("x",)}, stmt.fetchColumns(-1), "before the rename");
+        rds.commit();
+        other.exec("alter table r9 rename column b to c");
+        other.commit();
+        stmt.exec();
+        assertEq({"a": (1,), "c": ("x",)}, stmt.fetchColumns(-1), "executed again after the rename");
+        stmt.close();
+        rds.commit();
     }
 
     stringValueTest() {

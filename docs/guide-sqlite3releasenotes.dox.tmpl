@@ -12,7 +12,8 @@
     - text in a statement is converted to the encoding of the connection (UTF-8): the values of \c %s placeholders and
       bound strings in any encoding; SQL text with a zero byte raises \c SQLITE3-ZERO-BYTE; strings that are read are
       in UTF-8 with all of their bytes, and column names are converted to the default encoding: a name that it cannot
-      represent raises \c ENCODING-CONVERSION-ERROR, which an alias in the SQL avoids (see @ref sqlite3encoding).
+      represent raises \c ENCODING-CONVERSION-ERROR, which an alias in the SQL avoids; the statement can have been
+      executed then, and the transaction can be rolled back (see @ref sqlite3encoding).
       Text that was bound as a string in an encoding other than UTF-8, or written with a \c %s value in a process
       whose default encoding is not UTF-8, can be stored differently and should be compared once
 
