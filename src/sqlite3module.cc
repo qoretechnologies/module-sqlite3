@@ -111,9 +111,11 @@ static int qore_sqlite3_authorizer_intern(int code, const char* arg1, const char
         // the exception of the check (FILESYSTEM-ACCESS-DENIED, or an error resolving the path)
         QoreValue err = xsink.getExceptionErr();
         QoreValue desc = xsink.getExceptionDesc();
-        int rc = qore_sqlite3_auth_deny(desc.getType() == NT_STRING ? desc.get<const QoreStringNode>()->c_str()
+        QoreStringValueHelper err_str(err);
+        QoreStringValueHelper desc_str(desc);
+        int rc = qore_sqlite3_auth_deny(desc.getType() == NT_STRING ? desc_str->c_str()
             : "access to the file is denied by the sandbox",
-            err.getType() == NT_STRING ? err.get<const QoreStringNode>()->c_str() : "FILESYSTEM-ACCESS-DENIED");
+            err.getType() == NT_STRING ? err_str->c_str() : "FILESYSTEM-ACCESS-DENIED");
         xsink.clear();
         return rc;
     }

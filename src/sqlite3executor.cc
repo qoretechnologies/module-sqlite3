@@ -434,8 +434,8 @@ int QoreSqlite3ExecBase::bindParameters(sqlite3_stmt* stmt, ExceptionSink* xsink
                 break;
             case NT_STRING: {
                 // SQLite text is UTF-8
-                TempEncodingHelper s(arg.get<const QoreStringNode>(), QCS_UTF8, xsink);
-                if (!s) {
+                QoreStringValueHelper s(arg, QCS_UTF8, xsink);
+                if (*xsink) {
                     return -1;
                 }
                 if (SQLITE_OK != sqlite3_bind_text(stmt, i+1, s->c_str(), s->size(), SQLITE_TRANSIENT)) {
