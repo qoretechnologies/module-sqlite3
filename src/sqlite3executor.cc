@@ -409,7 +409,9 @@ int QoreSqlite3ExecBase::bindParameters(sqlite3_stmt* stmt, ExceptionSink* xsink
     QoreValue arg;
 
     for (int i = 0; i < sqlite3_bind_parameter_count(stmt); ++i)     {
-        arg = m_realArgs->retrieveEntry(i);
+        // SQL with SQLite's own placeholders and no %v has no list of values until bind() gives one: no value is NULL;
+        // a value may be stored as a weak or opaque reference in the list of values; its target is bound
+        arg = m_realArgs ? m_realArgs->retrieveEntry(i).resolveIndirect() : QoreValue();
         argType = arg.getType();
 
         switch (argType) {
@@ -920,11 +922,18 @@ int QoreSqlite3PreparedStatement::prepare(const QoreString& sql, const QoreListN
     }
 
     if (sqlite3_bind_parameter_count(stmt) && bindParameters(stmt, xsink)) {
+        bindFailed();
         xsink->raiseException("SQLITE3-PREPARE-ERROR", "failed to bind variables");
         return -1;
     }
 
     return 0;
+}
+
+void QoreSqlite3PreparedStatement::bindFailed() {
+    // the positions bound before the failure have values of this bind, the others those of the last one
+    sqlite3_clear_bindings(stmt);
+    bind_failed = true;
 }
 
 int QoreSqlite3PreparedStatement::bind(const QoreListNode& l, ExceptionSink* xsink) {
@@ -942,9 +951,11 @@ int QoreSqlite3PreparedStatement::bind(const QoreListNode& l, ExceptionSink* xsi
     // prepare and silently binds NULL instead of the caller's values.
     m_realArgs = l.copy();
     if (sqlite3_bind_parameter_count(stmt) && bindParameters(stmt, xsink)) {
+        bindFailed();
         xsink->raiseException("SQLITE3-STATEMENT-BIND-ERROR", "failed to bind variables");
         return -1;
     }
+    bind_failed = false;
     return 0;
 }
 
@@ -952,6 +963,11 @@ int QoreSqlite3PreparedStatement::exec(bool autocommit, ExceptionSink* xsink) {
     assert(sql);
     assert(stmt);
     assert(!sql_active);
+    if (bind_failed) {
+        xsink->raiseException("SQLITE3-STATEMENT-EXEC-ERROR", "the last bind of the statement's values failed: the "
+            "statement is not executed until its values are bound again");
+        return -1;
+    }
     // Older cores leave the implicit BEGIN to the driver. begin() checks SQLite's transaction state
     // and does nothing if the core or the caller already started the transaction.
     if (!autocommit && !conn->begin(xsink)) {

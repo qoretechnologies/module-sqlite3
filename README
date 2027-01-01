@@ -1,7 +1,7 @@
 sqlite3 (Sqlite3) module for Qore
 version 1.1 by Petr Vanek, David Nichols
 
-Requires qore 1.7.2+ and sqlite3 headers and library to build
+Requires qore 3.0+ and sqlite3 headers and library to build
 
 The driver supports the following features:
 * all sqlite3 afinities (datatypes) are supported

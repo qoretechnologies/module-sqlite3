@@ -16,9 +16,9 @@
     The sqlite3 driver supports the following bind placeholder formats in SQL strings:
 
     |!Placeholder|!Description
-    |\c %v|Bind by value - the value is bound as a parameter to the prepared statement. This is the safest method as it prevents SQL injection.
-    |\c %d|Numeric substitution - the value is converted to a number and substituted directly into the SQL string.
-    |\c %s|String substitution - the value is substituted directly into the SQL string. @warning Use with caution as this can lead to SQL injection if used with untrusted input. This is intended for table/column names that cannot be bound as parameters.
+    |\c \%v|Bind by value - the value is bound as a parameter to the prepared statement. This is the safest method as it prevents SQL injection.
+    |\c \%d|Numeric substitution - the value is converted to a number and substituted directly into the SQL string.
+    |\c \%s|String substitution - the value is substituted directly into the SQL string. @warning Use with caution as this can lead to SQL injection if used with untrusted input. This is intended for table/column names that cannot be bound as parameters.
 
     Placeholders are recognized only outside of quoted text and comments: string literals (\c '...'), quoted
     identifiers (\c "...", \c `...` and \c [...]) and comments (\c -- to the end of the line and \c /* */) are
@@ -115,6 +115,14 @@ ColumnarResult columns = stmt.fetchColumnar();
     |\c SQLITE3-GET-OUTPUT-ROWS-ERROR|Raised when getOutputRows() is called (stored procedures not supported)
     |\c SQLITE3-BIND-PLACEHOLDERS-ERROR|Raised when bindPlaceholders() is called (not supported)
     |\c SQLITE3-STATEMENT-BIND-ERROR|Raised when binding values to a prepared statement fails
+    |\c SQLITE3-STATEMENT-EXEC-ERROR|Raised when executing a prepared statement fails or its last bind failed
+
+    When a value of a prepared statement cannot be bound, all of its values are cleared, and the statement is not
+    executed until its values are bound again with \c SQLStatement::bind() or \c SQLStatement::bindArgs(), so an
+    execution never has values of two binds; the execution raises \c SQLITE3-STATEMENT-EXEC-ERROR, or
+    \c SQLSTATEMENT-BIND-ERROR when the Qore library refuses it first.  The values given to
+    \c SQLStatement::prepare() are bound each time the statement is prepared; when one of them cannot be bound, the
+    statement is prepared again with other values.
 
     SQL with more than one statement raises the exception of the call that it is given to (\c SQLITE3-EXEC,
     \c SQLITE3-EXECRAW, \c SQLITE3-SELECT, \c SQLITE3-SELECT-ROWS or \c SQLITE3-PREPARE-ERROR); see
@@ -168,6 +176,14 @@ background sub() {
     |\c number|\c STRING|Arbitrary-precision numeric data is converted and stored as a string
     |\c binary|\c BLOB|Binary data is stored directly
     |\c NULL / \c NOTHING|\c NULL|Qore NULL and NOTHING values are bound as SQLite NULL
+
+    A value that is a weak or opaque reference in a list of values is bound as its target.
+
+    The values of SQLite's own placeholders (\c ?, \c ?NNN) can be given with \c SQLStatement::bind(), also for SQL
+    prepared with \c SQLStatement::prepareRaw(); a placeholder without a value is bound as \c NULL.  Values given
+    with the SQL text to \c Datasource::select(), \c Datasource::exec() or \c SQLStatement::prepare() are the values
+    of its \c \%v, \c \%d and \c \%s markers only: SQLite's own placeholders have no value there and are bound as
+    \c NULL.
 
     @par Documentation
 */

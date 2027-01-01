@@ -1,7 +1,7 @@
 
 cmake_minimum_required(VERSION 3.5...3.28)
 
-project(qore-sqlite3-module VERSION 1.5.1)
+project(qore-sqlite3-module VERSION 1.5.2)
 
 option(INSTALL_DOCS "Install documentation" OFF)
 
@@ -9,7 +9,7 @@ include(CheckCXXCompilerFlag)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qore 1.0 REQUIRED)
+find_package(Qore 3.0 REQUIRED)
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SQLITE3 REQUIRED sqlite3)
