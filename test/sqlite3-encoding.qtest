@@ -27,6 +27,7 @@ class Sqlite3EncodingTest inherits QUnit::Test {
 
         addTestCase("a bound string is stored as UTF-8", \boundStringTest());
         addTestCase("a bound string of a prepared statement is stored as UTF-8", \preparedStringTest());
+        addTestCase("strings of any length are bound as values", \stringLengthTest());
         addTestCase("a %s value is stored as UTF-8", \stringValueTest());
         addTestCase("text that is not valid UTF-8 is read unchanged", \invalidTextReadTest());
         addTestCase("the columns of a prepared statement are those after its first step", \renamedColumnTest());
@@ -61,6 +62,75 @@ class Sqlite3EncodingTest inherits QUnit::Test {
         stmt.exec();
         stmt.close();
         assertEq({"h": "6E61C3AF7665", "l": 5}, stored(3));
+    }
+
+    #! strings that are made at run time, of each length around the greatest one that %Qore keeps inside a value
+    /** Each is bound as an expression, out of a list, out of a hash and as it is read from a column of a columnar
+        result, in UTF-8 and in an encoding that the driver converts, by Datasource::exec(), Datasource::select() and
+        prepared statements.  A string of a column is kept inside the value if it is not longer than 6 bytes.
+    */
+    stringLengthTest() {
+        ds.exec("create table lengths (id integer, v text)");
+        SQLStatement ins(ds);
+        ins.prepare("insert into lengths (id, v) values (%v, %v)");
+        on_exit ins.close();
+        SQLStatement sel(ds);
+        sel.prepare("select id from lengths where id >= %v and v = %v order by id");
+        on_exit sel.close();
+
+        # the texts are longer than the strings that are made of them
+        string text = "é" + strmul("abcdefghij", 21);
+        int id = 0;
+        foreach int len in (0, 1, 2, 5, 6, 7, 8, 200) {
+            foreach string source in (strmul("abcdefghij", 21), text, convert_encoding(text, "ISO-8859-1")) {
+                string v = binary_to_string(binary(source).substr(0, len), source.encoding());
+                # the first byte of a UTF-8 character of two bytes is no text
+                if (len == 1 && source == text && source.encoding() == "UTF-8") {
+                    continue;
+                }
+                string label = sprintf("%d bytes of %y in %s", len, source.substr(0, 2), source.encoding());
+                assertEq(len, v.size(), label);
+                string utf8 = convert_encoding(v, "UTF-8");
+                # the string as a column of a columnar result gives it, which is in UTF-8; the SQL has it in hex
+                string column = ds.selectColumnar(sprintf("select cast(x'%s' as text) as v", binary(utf8).toHex()))
+                    .getColumn("v").toList()[0];
+                assertEq(utf8, column, label);
+
+                list<auto> l = (v, column);
+                hash<auto> h = {"v": v, "column": column};
+                int first = id + 1;
+                foreach auto value in (l) {
+                    ds.exec("insert into lengths (id, v) values (%v, %v)", ++id, value);
+                }
+                ds.exec("insert into lengths (id, v) values (%v, %v)", ++id, h.v);
+                ds.exec("insert into lengths (id, v) values (%v, %v)", ++id, h.column);
+                foreach auto value in (l) {
+                    ins.bind(++id, value);
+                    ins.exec();
+                }
+
+                hash<auto> expected = {
+                    "h": binary(utf8).toHex().upr(),
+                    "l": utf8.length(),
+                    "t": "text",
+                };
+                list<auto> ids = ();
+                for (int i = first; i <= id; ++i) {
+                    push ids, i;
+                    assertEq(expected, ds.selectRow("select hex(v) as h, length(v) as l, typeof(v) as t from lengths "
+                        "where id = %v", i), sprintf("%s: row %d", label, i - first));
+                }
+                assertEq(6, ids.size(), label);
+                # the strings are found by their value, too
+                foreach auto value in (l) {
+                    assertEq(ids, ds.select("select id from lengths where id >= %v and v = %v order by id", first,
+                        value).id, label + ": select()");
+                    sel.bind(first, value);
+                    sel.exec();
+                    assertEq(ids, (map $1.id, sel.fetchRows(-1)), label + ": a prepared select");
+                }
+            }
+        }
     }
 
     invalidTextReadTest() {
