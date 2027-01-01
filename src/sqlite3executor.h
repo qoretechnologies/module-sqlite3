@@ -209,6 +209,15 @@ protected:
     // SQL active flag
     bool sql_active = false;
 
+    //! true if the last bind of the values failed: the statement is not executed until it is bound again
+    /** SQLite keeps the values bound to a statement; after a failure all of them are cleared, so that no execution
+        mixes the values of two binds
+    */
+    bool bind_failed = false;
+
+    //! clears the values bound to the statement after a failed bind and records the failure
+    DLLLOCAL void bindFailed();
+
     // row count
     int row_count = -1;
 
